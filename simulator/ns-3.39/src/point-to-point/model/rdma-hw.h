@@ -46,6 +46,11 @@ public:
 	typedef Callback<void, Ptr<RdmaQueuePair> > QpCompleteCallback;
 	QpCompleteCallback m_qpCompleteCallback;
 
+	// trace when a packet is received and attributed to an Rx QP
+	TracedCallback<Ptr<RdmaRxQueuePair>, Ptr<const Packet> > m_traceRxQp;
+	// NEW: Trace for packet events (qp, event_type_string)
+    TracedCallback<Ptr<RdmaQueuePair>,  const std::string&> m_packetEventTrace;
+	
 	void SetNode(Ptr<Node> node);
 	void Setup(QpCompleteCallback cb); // setup shared data and callbacks with the QbbNetDevice
 	static uint64_t GetQpKey(uint32_t dip, uint16_t sport, uint16_t pg); // get the lookup key for m_qpMap

@@ -170,14 +170,21 @@ TypeId RdmaHw::GetTypeId (void)
 	                                  DataRateValue(DataRate("1000Mb/s")),
 	                                  MakeDataRateAccessor(&RdmaHw::m_dctcp_rai),
 	                                  MakeDataRateChecker())
-	                    .AddAttribute("PintSmplThresh",
-	                                  "PINT's sampling threshold in rand()%65536",
-	                                  UintegerValue(65536),
-	                                  MakeUintegerAccessor(&RdmaHw::pint_smpl_thresh),
-	                                  MakeUintegerChecker<uint32_t>())
-	                    .AddAttribute("PowerTCPEnabled", "to enable PowerTCP", BooleanValue(false), MakeBooleanAccessor(&RdmaHw::PowerTCPEnabled), MakeBooleanChecker())
-	                    .AddAttribute("PowerTCPdelay", "to enable PowerTCP in delaymode", BooleanValue(false), MakeBooleanAccessor(&RdmaHw::PowerTCPdelay), MakeBooleanChecker())
-	                    ;
+						.AddAttribute("PintSmplThresh",
+									  "PINT's sampling threshold in rand()%65536",
+									  UintegerValue(65536),
+									  MakeUintegerAccessor(&RdmaHw::pint_smpl_thresh),
+									  MakeUintegerChecker<uint32_t>())
+						.AddAttribute("PowerTCPEnabled", "to enable PowerTCP", BooleanValue(false), MakeBooleanAccessor(&RdmaHw::PowerTCPEnabled), MakeBooleanChecker())
+						.AddAttribute("PowerTCPdelay", "to enable PowerTCP in delaymode", BooleanValue(false), MakeBooleanAccessor(&RdmaHw::PowerTCPdelay), MakeBooleanChecker())
+						.AddTraceSource ("RxQpReceive", "A packet received for an Rx QP",
+										 MakeTraceSourceAccessor (&RdmaHw::m_traceRxQp), "ns3::Packet::TracedCallback")
+						// NEW: Add PacketEvent trace
+						.AddTraceSource("PacketEvent",
+										"Trace fired when RDMA packet events occur",
+										MakeTraceSourceAccessor(&RdmaHw::m_packetEventTrace),
+										"ns3::RdmaQueuePairTraceCallback")
+						;
 	return tid;
 }
 
@@ -322,6 +329,13 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch) {
 
 	// TODO find corresponding rx queue pair
 	Ptr<RdmaRxQueuePair> rxQp = GetRxQp(ch.dip, ch.sip, ch.udp.dport, ch.udp.sport, ch.udp.pg, true);
+	// emit trace: a packet attributed to an Rx QP
+	m_traceRxQp(rxQp, p);
+	 // NEW: Log DATA_RX event (receiver-side data packet arrival)
+    Ptr<RdmaQueuePair> txQp = GetQp(ch.dip, ch.udp.dport, ch.udp.pg);  // dip is sender's dip
+    if (txQp) {
+        m_packetEventTrace(txQp, std::string("DATA_RX"));
+    }
 	if (ecnbits != 0) {
 		rxQp->m_ecn_source.ecnbits |= ecnbits;
 		rxQp->m_ecn_source.qfb++;
@@ -381,6 +395,8 @@ int RdmaHw::ReceiveCnp(Ptr<Packet> p, CustomHeader &ch) {
 	Ptr<RdmaQueuePair> qp = GetQp(ch.sip, udpport, qIndex);
 	if (qp == NULL)
 		std::cout << "ERROR: QCN NIC cannot find the flow\n";
+	// NEW: Log CNP event
+    m_packetEventTrace(qp, std::string("CNP"));
 	// get nic
 	uint32_t nic_idx = GetNicIdxOfQp(qp);
 	Ptr<QbbNetDevice> dev = m_nic[nic_idx].dev;
@@ -416,7 +432,8 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
 		std::cout << "ERROR: " << "node:" << m_node->GetId() << ' ' << (ch.l3Prot == 0xFC ? "ACK" : "NACK") << " NIC cannot find the flow\n";
 		return 0;
 	}
-
+	// NEW: Log ACK event
+    m_packetEventTrace(qp, std::string("ACK"));
 	uint32_t nic_idx = GetNicIdxOfQp(qp);
 	Ptr<QbbNetDevice> dev = m_nic[nic_idx].dev;
 	if (m_ack_interval == 0)
@@ -620,6 +637,8 @@ void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap)
 //	pkt->PeekHeader(seqTs);
 	uint32_t seq = qp->snd_nxt;
 	qp->rates[qp->snd_nxt] = Simulator::Now().GetNanoSeconds();
+	// NEW: Log DATA_TX event (sender transmits data packet)
+    m_packetEventTrace(qp, std::string("DATA_TX"));
 	UpdateNextAvail(qp, interframeGap, pkt->GetSize());
 
 }
@@ -1228,6 +1247,9 @@ void RdmaHw::HandleAckDctcp(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &
 	// additive inc
 	if (qp->dctcp.m_caState == 0 && new_batch)
 		qp->m_rate = std::min(qp->m_max_rate, qp->m_rate + m_dctcp_rai);
+
+	// NEW: Log ACK event
+    m_packetEventTrace(qp, std::string("DATA_ACK"));
 }
 
 /*********************
