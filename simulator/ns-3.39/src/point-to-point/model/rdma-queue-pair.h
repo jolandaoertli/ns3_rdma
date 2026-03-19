@@ -104,6 +104,14 @@ public:
 		DataRate m_curRate;
 		uint32_t m_incStage;
 	}hpccPint;
+	//track acks
+	struct {
+		uint64_t currAckSeq;       // Sequence number of curr ACK received
+		uint64_t lastAckSeq;       // Sequence number of last ACK received
+		uint64_t currAckTime_ns;   // Timestamp of curr ACK received
+		uint64_t lastAckTime_ns;   // Timestamp of last ACK received
+		uint64_t lastDataTxTime_ns; // Timestamp of last data packet sent
+	} timing;
 
 	/***********
 	 * methods
@@ -138,6 +146,7 @@ public:
 		ECNAccount() { memset(this, 0, sizeof(ECNAccount));}
 	};
 	ECNAccount m_ecn_source;
+	bool m_ecn_marked_since_last_ack;  // Track if any ECN marked packet received since last ACK
 	uint32_t sip, dip;
 	uint16_t sport, dport;
 	uint16_t m_ipid;

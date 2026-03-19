@@ -50,4 +50,46 @@ build_example(
     ${libinternet}
     ${libapplications}
 )
+build_example(
+  NAME rdma_hacc
+  SOURCE_FILES
+    rdma_hacc.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
+
+build_example(
+  NAME rdma_alltoall
+  SOURCE_FILES
+    rdma_all_to_all.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
+
+build_example(
+  NAME rdma_elephant_mice
+  SOURCE_FILES
+    rdma_elephant_mice.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
+build_example(
+  NAME rdma_synchronized_bursts
+  SOURCE_FILES
+    rdma_synchronized_bursts.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
 set_source_files_properties(cdf.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

@@ -67,6 +67,12 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
 
 	hpccPint.m_lastUpdateSeq = 0;
 	hpccPint.m_incStage = 0;
+	//init timing
+	timing.currAckSeq = 0;
+	timing.currAckTime_ns = 0;
+	timing.lastAckSeq = 0;
+	timing.lastAckTime_ns = 0;
+	timing.lastDataTxTime_ns = 0;
 }
 
 void RdmaQueuePair::SetSize(uint64_t size) {
@@ -186,6 +192,7 @@ RdmaRxQueuePair::RdmaRxQueuePair() {
 	m_nackTimer = Time(0);
 	m_milestone_rx = 0;
 	m_lastNACK = 0;
+	m_ecn_marked_since_last_ack = false;
 }
 
 uint32_t RdmaRxQueuePair::GetHash(void) {

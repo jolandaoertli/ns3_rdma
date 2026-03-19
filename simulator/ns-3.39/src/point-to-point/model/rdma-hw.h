@@ -28,8 +28,8 @@ public:
 	RdmaHw();
 
 	Ptr<Node> m_node;
-	DataRate m_minRate;		//< Min sending rate
-	uint32_t m_mtu;
+	DataRate m_minRate;		//< Min sending rate ADJUST
+	uint32_t m_mtu;			//ADJUST
 	uint32_t m_cc_mode;
 	double m_nack_interval;
 	uint32_t m_chunk;
@@ -47,9 +47,9 @@ public:
 	QpCompleteCallback m_qpCompleteCallback;
 
 	// trace when a packet is received and attributed to an Rx QP
-	TracedCallback<Ptr<RdmaRxQueuePair>, Ptr<const Packet> > m_traceRxQp;
+	TracedCallback<Ptr<RdmaRxQueuePair>, CustomHeader&, const std::string&> m_traceRxQp;
 	// NEW: Trace for packet events (qp, event_type_string)
-    TracedCallback<Ptr<RdmaQueuePair>,  const std::string&> m_packetEventTrace;
+    TracedCallback<Ptr<RdmaQueuePair>,  CustomHeader&, const std::string&> m_packetEventTrace;
 	
 	void SetNode(Ptr<Node> node);
 	void Setup(QpCompleteCallback cb); // setup shared data and callbacks with the QbbNetDevice
@@ -89,13 +89,14 @@ public:
 	/******************************
 	 * Mellanox's version of DCQCN
 	 *****************************/
+	//ADJUST PARAMS
 	double m_g; //feedback weight
-	double m_rateOnFirstCNP; // the fraction of line rate to set on first CNP
+	double m_rateOnFirstCNP; // the fraction of line rate to set on first CNP  //?
 	bool m_EcnClampTgtRate;
-	double m_rpgTimeReset;
+	double m_rpgTimeReset;		//The rate increase timer at RP in microseconds
 	double m_rateDecreaseInterval;
-	uint32_t m_rpgThreshold;
-	double m_alpha_resume_interval;
+	uint32_t m_rpgThreshold; //fast recovery threshold F
+	double m_alpha_resume_interval; //Kα
 	DataRate m_rai;		//< Rate of additive increase
 	DataRate m_rhai;		//< Rate of hyper-additive increase
 

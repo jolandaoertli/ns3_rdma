@@ -177,9 +177,9 @@ TypeId RdmaHw::GetTypeId (void)
 									  MakeUintegerChecker<uint32_t>())
 						.AddAttribute("PowerTCPEnabled", "to enable PowerTCP", BooleanValue(false), MakeBooleanAccessor(&RdmaHw::PowerTCPEnabled), MakeBooleanChecker())
 						.AddAttribute("PowerTCPdelay", "to enable PowerTCP in delaymode", BooleanValue(false), MakeBooleanAccessor(&RdmaHw::PowerTCPdelay), MakeBooleanChecker())
-						.AddTraceSource ("RxQpReceive", "A packet received for an Rx QP",
-										 MakeTraceSourceAccessor (&RdmaHw::m_traceRxQp), "ns3::Packet::TracedCallback")
 						// NEW: Add PacketEvent trace
+						.AddTraceSource ("PacketReceiveEvent", "A packet received for an Rx QP",
+										 MakeTraceSourceAccessor(&RdmaHw::m_traceRxQp), "ns3::Packet::TracedCallback")
 						.AddTraceSource("PacketEvent",
 										"Trace fired when RDMA packet events occur",
 										MakeTraceSourceAccessor(&RdmaHw::m_packetEventTrace),
@@ -324,21 +324,22 @@ void RdmaHw::DeleteRxQp(uint32_t dip, uint16_t pg, uint16_t dport) {
 
 int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch) {
 	uint8_t ecnbits = ch.GetIpv4EcnBits();
+	//std::cout << "ecnbits" << static_cast<unsigned>(ecnbits)<<std::endl;
 
 	uint32_t payload_size = p->GetSize() - ch.GetSerializedSize();
 
 	// TODO find corresponding rx queue pair
 	Ptr<RdmaRxQueuePair> rxQp = GetRxQp(ch.dip, ch.sip, ch.udp.dport, ch.udp.sport, ch.udp.pg, true);
 	// emit trace: a packet attributed to an Rx QP
-	m_traceRxQp(rxQp, p);
-	 // NEW: Log DATA_RX event (receiver-side data packet arrival)
-    Ptr<RdmaQueuePair> txQp = GetQp(ch.dip, ch.udp.dport, ch.udp.pg);  // dip is sender's dip
-    if (txQp) {
-        m_packetEventTrace(txQp, std::string("DATA_RX"));
-    }
+	//m_traceRxQp(rxQp, p);
+	// NEW: Log DATA_RX event (receiver-side data packet arrival)
+	std::string event_type = "DATA_RX";
+	m_traceRxQp(rxQp, ch, event_type);
 	if (ecnbits != 0) {
+		//event_type = "DATA_RX_CNP_ACK";
 		rxQp->m_ecn_source.ecnbits |= ecnbits;
 		rxQp->m_ecn_source.qfb++;
+		rxQp->m_ecn_marked_since_last_ack = true;  // Mark that we've seen ECN
 	}
 	rxQp->m_ecn_source.total++;
 	rxQp->m_milestone_rx = m_ack_interval;
@@ -351,8 +352,17 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch) {
 		seqh.SetSport(ch.udp.dport);
 		seqh.SetDport(ch.udp.sport);
 		seqh.SetIntHeader(ch.udp.ih);
-		if (ecnbits)
+		/*// Use accumulated ECN state: set CNP if we've seen any ECN marking since last ACK
+		if (rxQp->m_ecn_marked_since_last_ack) {
 			seqh.SetCnp();
+			rxQp->m_ecn_marked_since_last_ack = false;  // Reset for next ACK batch
+		}*/
+		
+		if(ecnbits){
+			seqh.SetCnp();
+			//std::cout << "set cnp" << std::endl;
+		}
+			
 
 		Ptr<Packet> newp = Create<Packet>(std::max(60 - 14 - 20 - (int)seqh.GetSerializedSize(), 0));
 		newp->AddHeader(seqh);
@@ -392,11 +402,14 @@ int RdmaHw::ReceiveCnp(Ptr<Packet> p, CustomHeader &ch) {
 
 	uint32_t i;
 	// get qp
+	//ch.dip, ch.sip, ch.udp.dport, ch.udp.sport, ch.udp.pg, true
+	//Ptr<RdmaRxQueuePair> rqp = GetRxQp(ch.sip, udpport, qIndex);
 	Ptr<RdmaQueuePair> qp = GetQp(ch.sip, udpport, qIndex);
 	if (qp == NULL)
 		std::cout << "ERROR: QCN NIC cannot find the flow\n";
 	// NEW: Log CNP event
-    m_packetEventTrace(qp, std::string("CNP"));
+    //m_packetEventTrace(qp, ch, std::string("CNP"));
+	//m_traceRxQp(rqp, std::string("CNP"));
 	// get nic
 	uint32_t nic_idx = GetNicIdxOfQp(qp);
 	Ptr<QbbNetDevice> dev = m_nic[nic_idx].dev;
@@ -425,15 +438,15 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
 	uint16_t qIndex = ch.ack.pg;
 	uint16_t port = ch.ack.dport;
 	uint32_t seq = ch.ack.seq;
+	uint8_t ecnbits = ch.GetIpv4EcnBits();
 	uint8_t cnp = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+	//std::cout << "cnp " << static_cast<unsigned>(cnp) << std::endl;
 	int i;
 	Ptr<RdmaQueuePair> qp = GetQp(ch.sip, port, qIndex);
 	if (qp == NULL) {
 		std::cout << "ERROR: " << "node:" << m_node->GetId() << ' ' << (ch.l3Prot == 0xFC ? "ACK" : "NACK") << " NIC cannot find the flow\n";
 		return 0;
 	}
-	// NEW: Log ACK event
-    m_packetEventTrace(qp, std::string("ACK"));
 	uint32_t nic_idx = GetNicIdxOfQp(qp);
 	Ptr<QbbNetDevice> dev = m_nic[nic_idx].dev;
 	if (m_ack_interval == 0)
@@ -445,15 +458,28 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
 			uint32_t goback_seq = seq / m_chunk * m_chunk;
 			qp->Acknowledge(goback_seq);
 		}
+		//update ack timing info
+		qp->timing.lastAckSeq = qp->timing.currAckSeq;
+		qp->timing.currAckSeq = seq;
+		qp->timing.lastAckTime_ns = qp->timing.currAckTime_ns;
+		qp->timing.currAckTime_ns = Simulator::Now().GetNanoSeconds();
 		if (qp->IsFinished()) {
 			QpComplete(qp);
 		}
 	}
-	if (ch.l3Prot == 0xFD) // NACK
+	std::string event_type = "ACK";
+	if (ch.l3Prot == 0xFD){// NACK
+		event_type = "NACK";
 		RecoverQueue(qp);
-
+	} 
+	/*if(cnp){
+		event_type = "MLX_CNP";
+	}*/
+	// NEW: Log ACK event
+    m_packetEventTrace(qp, ch, event_type);
 	// handle cnp
 	if (cnp) {
+		//std::cout << "ecnbits mlx cnp: " << static_cast<int>(ecnbits) << std::endl;
 		if (m_cc_mode == 1) { // mlx version
 			cnp_received_mlx(qp);
 		}
@@ -478,10 +504,13 @@ int RdmaHw::Receive(Ptr<Packet> p, CustomHeader &ch) {
 		ReceiveUdp(p, ch);
 	} else if (ch.l3Prot == 0xFF) { // CNP
 		ReceiveCnp(p, ch);
+		Ptr<RdmaQueuePair> qp = GetQp(ch.sip, ch.cnp.fid, ch.cnp.qIndex);
 	} else if (ch.l3Prot == 0xFD) { // NACK
 		ReceiveAck(p, ch);
+		Ptr<RdmaQueuePair> qp = GetQp(ch.sip, ch.ack.dport, ch.ack.pg);
 	} else if (ch.l3Prot == 0xFC) { // ACK
 		ReceiveAck(p, ch);
+		Ptr<RdmaQueuePair> qp = GetQp(ch.sip, ch.ack.dport, ch.ack.pg);
 	}
 	return 0;
 }
@@ -633,12 +662,18 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp) {
 
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap) {
 	qp->lastPktSize = pkt->GetSize();
+	//update timing
+	qp->timing.lastDataTxTime_ns = Simulator::Now().GetNanoSeconds();
 //	SeqTsHeader seqTs;
 //	pkt->PeekHeader(seqTs);
+	Ptr<Packet> pktCopy = pkt->Copy();
+	CustomHeader ch(CustomHeader::L2_Header | CustomHeader::L3_Header | CustomHeader::L4_Header);
+	ch.getInt = 1;
+	pktCopy->PeekHeader(ch);
 	uint32_t seq = qp->snd_nxt;
 	qp->rates[qp->snd_nxt] = Simulator::Now().GetNanoSeconds();
 	// NEW: Log DATA_TX event (sender transmits data packet)
-    m_packetEventTrace(qp, std::string("DATA_TX"));
+    m_packetEventTrace(qp, ch, std::string("DATA_TX"));
 	UpdateNextAvail(qp, interframeGap, pkt->GetSize());
 
 }
@@ -669,6 +704,7 @@ void RdmaHw::ChangeRate(Ptr<RdmaQueuePair> qp, DataRate new_rate) {
 /******************************
  * Mellanox's version of DCQCN
  *****************************/
+//ADJUST with table 
 void RdmaHw::UpdateAlphaMlx(Ptr<RdmaQueuePair> q) {
 #if PRINT_LOG
 	//std::cout << Simulator::Now() << " alpha update:" << m_node->GetId() << ' ' << q->mlx.m_alpha << ' ' << (int)q->mlx.m_alpha_cnp_arrived << '\n';
@@ -690,6 +726,7 @@ void RdmaHw::ScheduleUpdateAlphaMlx(Ptr<RdmaQueuePair> q) {
 }
 
 void RdmaHw::cnp_received_mlx(Ptr<RdmaQueuePair> q) {
+	//m_packetEventTrace(q, std::string("CNP_MLX"));
 	q->mlx.m_alpha_cnp_arrived = true; // set CNP_arrived bit for alpha update
 	q->mlx.m_decrease_cnp_arrived = true; // set CNP_arrived bit for rate decrease
 	if (q->mlx.m_first_cnp) {
@@ -705,7 +742,7 @@ void RdmaHw::cnp_received_mlx(Ptr<RdmaQueuePair> q) {
 		q->mlx.m_first_cnp = false;
 	}
 }
-
+//ADJUST? 
 void RdmaHw::CheckRateDecreaseMlx(Ptr<RdmaQueuePair> q) {
 	ScheduleDecreaseRateMlx(q, 0);
 	if (q->mlx.m_decrease_cnp_arrived) {
@@ -1247,9 +1284,6 @@ void RdmaHw::HandleAckDctcp(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &
 	// additive inc
 	if (qp->dctcp.m_caState == 0 && new_batch)
 		qp->m_rate = std::min(qp->m_max_rate, qp->m_rate + m_dctcp_rai);
-
-	// NEW: Log ACK event
-    m_packetEventTrace(qp, std::string("DATA_ACK"));
 }
 
 /*********************

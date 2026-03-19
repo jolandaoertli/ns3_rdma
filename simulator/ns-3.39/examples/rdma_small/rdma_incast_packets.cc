@@ -47,6 +47,7 @@
 #include <ns3/rdma-driver.h>
 #include <ns3/rdma-hw.h>
 #include <ns3/switch-node.h>
+#include "ns3/qbb-header.h"
 
 using namespace ns3;
 using namespace std;
@@ -58,24 +59,24 @@ NS_LOG_COMPONENT_DEFINE("RDMA_INCAST_DCQCN");
 // ---------------------------------------------------------------------------
 const uint32_t CC_MODE         = 1;          // 1 = DCQCN
 const uint32_t N_SENDERS       = 4;          // fan-in; total offered load = N × 100 Gbps
-const uint32_t PACKET_PAYLOAD  = 1000;        // bytes per RDMA packet
+const uint32_t PACKET_PAYLOAD  = 4096;        //ADJUST: bytes per RDMA packet 
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
-const double   SIM_STOP_S      = 0.01;        // 10 ms is enough to see DCQCN converge
+const double   SIM_STOP_S      = 0.02;        // 10 ms is enough to see DCQCN converge
 const uint64_t FLOW_SIZE_BYTES = 10000000;    // 10 MB per sender
 
 // DCQCN knobs
 const double   ALPHA_RESUME    = 55;
-const double   RP_TIMER        = 900;         // µs
-const double   EWMA_GAIN       = 1.0 / 16;
-const uint32_t FAST_RECOV      = 5;
-const double   RATE_DEC_INTV   = 4;
+const double   RP_TIMER        = 1500;         // µs ADJUST
+const double   EWMA_GAIN       = 1.0 / 16;  //ADJUST mg
+const uint32_t FAST_RECOV      = 5;         //ADJUST
+const double   RATE_DEC_INTV   = 4; //ADJUST
 
 // ECN thresholds for 100 Gbps links
 // Kmin = 100 KB so ECN fires quickly under 4× overload
-const uint32_t KMIN_100G       = 100;         // KB  (lower than simple example)
-const uint32_t KMAX_100G       = 400;         // KB
-const double   PMAX_100G       = 0.2;
-const uint32_t SWITCH_BUF_MB   = 32;          // large buffer → no loss, pure DCQCN
+const uint32_t KMIN_100G       = 5;         // KB  (lower than simple example) //ADJUST
+const uint32_t KMAX_100G       = 200;         // KB //ADJUST
+const double   PMAX_100G       = 0.1;           //ADJUST
+const uint32_t SWITCH_BUF_MB   = 32;          // large buffer → no loss, pure DCQCN //???
 
 // Output files
 const std::string FCT_FILE       = "mix/fct-incast.txt";
@@ -259,23 +260,55 @@ void LogDcqcnState()
         Simulator::Schedule(NanoSeconds(DCQCN_SAMPLE_NS), LogDcqcnState);
 }
 // Add packet event callback function
-void LogPacketEvent(Ptr<RdmaQueuePair> qp, const std::string& event_type)
+void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& event_type)
 {
     if (!packet_log) return;
     
     uint32_t sender_id = ip_to_node_id(qp->sip);
     uint32_t receiver_id = ip_to_node_id(qp->dip);
-    
+
+    uint8_t cnp = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    if(cnp != 0 && cnp != 1){
+        printf("cnp %u", cnp);
+    }
+    //uint8_t ecnbits = ch.GetIpv4EcnBits();
     fprintf(packet_log,
-            "%lu,%u,%u,%s,%lu,%lu,%.6f,%u\n",
+            "%lu,%u,%u,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
             Simulator::Now().GetNanoSeconds(),
             sender_id,
             receiver_id,
             event_type.c_str(),
+            cnp,
+            qp->timing.lastAckSeq,
+            qp->timing.lastAckTime_ns,
+            qp->timing.lastDataTxTime_ns,
             qp->m_rate.GetBitRate(),
             qp->lastPktSize,  // packet size
-            qp->mlx.m_alpha,
-            qp->mlx.m_rpTimeStage);
+            qp->mlx.m_alpha
+    );
+    fflush(packet_log);
+}
+void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::string& event_type)
+{
+    if (!packet_log) return;
+    
+    uint32_t sender_id = (qp->sip >> 8) & 0xffffu;
+    uint32_t receiver_id = (qp->dip >> 8) & 0xffffu;
+    uint8_t ecnbits = ch.GetIpv4EcnBits();
+    
+    fprintf(packet_log,
+            "%lu,%u,%u,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            Simulator::Now().GetNanoSeconds(),
+            sender_id,
+            receiver_id,
+            event_type.c_str(),
+            ecnbits,
+            0,
+            0,
+            0,
+            0,
+            0,  // packet size
+            0.0);
     fflush(packet_log);
 }
 
@@ -409,7 +442,7 @@ int main(int argc, char *argv[])
     packet_log = fopen("mix/dcqcn-incast-packets.csv", "w");
     NS_ASSERT_MSG(packet_log, "Could not open mix/dcqcn-incast-packets.csv");
     fprintf(packet_log,
-            "time_ns,sender_id,receiver_id,event,rate_bps,pkt_size,alpha,rp_stage\n");
+            "time_ns,sender_id,receiver_id,event,ecn,seq_lAck,time_lAck,time_lTx,rate_bps,pkt_size,alpha\n");
     fflush(packet_log);
 
     auto installRdma = [&](Ptr<Node> node) {
@@ -419,7 +452,7 @@ int main(int argc, char *argv[])
         rdmaHw->SetAttribute("RPTimer",              DoubleValue(RP_TIMER));
         rdmaHw->SetAttribute("FastRecoveryTimes",    UintegerValue(FAST_RECOV));
         rdmaHw->SetAttribute("EwmaGain",             DoubleValue(EWMA_GAIN));
-        rdmaHw->SetAttribute("RateAI",               DataRateValue(DataRate("50Mb/s")));
+        rdmaHw->SetAttribute("RateAI",               DataRateValue(DataRate("40Mb/s"))); // DCQCN standard
         rdmaHw->SetAttribute("RateHAI",              DataRateValue(DataRate("100Mb/s")));
         rdmaHw->SetAttribute("L2BackToZero",         BooleanValue(false));
         rdmaHw->SetAttribute("L2ChunkSize",          UintegerValue(4000));
@@ -433,7 +466,7 @@ int main(int argc, char *argv[])
         rdmaHw->SetAttribute("FastReact",            BooleanValue(true));
         rdmaHw->SetAttribute("MultiRate",            BooleanValue(false));
         rdmaHw->SetAttribute("SampleFeedback",       BooleanValue(false));
-        rdmaHw->SetAttribute("TargetUtil",           DoubleValue(0.95));
+        rdmaHw->SetAttribute("TargetUtil",           DoubleValue(0.98));
         rdmaHw->SetAttribute("RateBound",            BooleanValue(true));
         rdmaHw->SetAttribute("DctcpRateAI",          DataRateValue(DataRate("1000Mb/s")));
         rdmaHw->SetAttribute("PowerTCPEnabled",      BooleanValue(false));
@@ -450,6 +483,8 @@ int main(int argc, char *argv[])
         // NEW: Connect packet event trace
         rdma->m_rdma->TraceConnectWithoutContext("PacketEvent",
                                                  MakeBoundCallback(LogPacketEvent));
+        rdma->m_rdma->TraceConnectWithoutContext("PacketReceiveEvent",
+                                                 MakeBoundCallback(LogPacketEventRec));
     };
 
     for (uint32_t i = 0; i <= N_SENDERS; i++)
