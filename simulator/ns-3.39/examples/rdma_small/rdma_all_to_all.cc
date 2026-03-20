@@ -1,33 +1,30 @@
 /* -*- Mode:C++; c-file-style:"gnu"; indent-tabs-mode:nil; -*- */
 /*
- * DCQCN incast simulation – designed to produce visible congestion reactions.
+ * DCQCN simulation – designed to produce visible congestion reactions.
  *
- * Topology (N_SENDERS = 4 by default):
+ * Topology (N_NODESS = 10 by default): ALL TO ALL
  *
  *   sender0 ─┐
- *   sender1 ─┼── switch ─── receiver
- *   sender2 ─┤
- *   sender3 ─┘
+ *   sender1  |
+ *      :    ─┼── switch
+ * senderN-1 ─┤
+ *   senderN ─┘
  *
- * All links: 100 G / 1 µs.  N senders each write FLOW_SIZE_BYTES to the
- * same receiver simultaneously, overloading the receiver-side link (total
- * offered load = N × 100 Gbps into a single 100 Gbps bottleneck).
+ * All links: 100 G / 1 µs.  N senders each write FLOW_SIZE_BYTES to all
+ * other nodes, overloading the top level switch.
  *
- * ECN marking at the switch triggers CNPs which drive DCQCN rate reduction
- * on every sender.  The DCQCN state (rate, alpha, stage …) is sampled every
- * DCQCN_SAMPLE_NS ns for all senders and written to mix/dcqcn-incast.csv.
  *
  * Build:
- *   ./ns3 build rdma-incast-dcqcn
+ *   ./ns3 build rdma_alltoall
  *
  * Run (from the ns-3.39 root):
  *   mkdir -p mix
- *   ./ns3 run rdma-incast-dcqcn
+ *   ./ns3 run examples/rdma_small/rdma_alltoall
  *
  * Outputs:
- *   mix/fct-incast.txt        – one line per completed flow
- *   mix/dcqcn-incast.csv      – per-sender DCQCN state over time
- *   mix/rdma-incast-<n>-<d>.pcap
+ *   mix/fct-rdmaalltoall.txt        – one line per completed flow
+ *   mix/dcqcn-alltoall.csv      – per-sender DCQCN state over time
+ *   mix/rdma-alltoall-<n>-<d>.pcap
  */
 
 #include <iostream>
@@ -58,21 +55,21 @@ NS_LOG_COMPONENT_DEFINE("RDMA_ALL_TO_ALL");
 // Simulation parameters – tweak here
 // ---------------------------------------------------------------------------
 const uint32_t CC_MODE         = 1;          // 1 = DCQCN
-const uint32_t N_NODES       = 10;          // fan-in; total offered load = N × 100 Gbps
+const uint32_t N_NODES       = 10;          // fan-in
 const uint32_t PACKET_PAYLOAD  = 4096;        //ADJUST: bytes per RDMA packet 
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
-const double   SIM_STOP_S      = 0.05;        // 10 ms is enough to see DCQCN converge
+const double   SIM_STOP_S      = 0.05;        // 50 ms is enough to see DCQCN converge
+const double   SIM_STARTS[N_NODES]    = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 const uint64_t FLOW_SIZE_BYTES = 10000000;    // 10 MB per sender
 
 // DCQCN knobs
 const double   ALPHA_RESUME    = 55;
-const double   RP_TIMER        = 1500;         // µs ADJUST
+const double   RP_TIMER        = 55;         // µs ADJUST
 const double   EWMA_GAIN       = 1.0 / 16;  //ADJUST mg
 const uint32_t FAST_RECOV      = 5;         //ADJUST
-const double   RATE_DEC_INTV   = 4; //ADJUST
+const double   RATE_DEC_INTV   = 55; //ADJUST
 
 // ECN thresholds for 100 Gbps links
-// Kmin = 100 KB so ECN fires quickly under 4× overload
 const uint32_t KMIN_100G       = 5;         // KB  (lower than simple example) //ADJUST
 const uint32_t KMAX_100G       = 200;         // KB //ADJUST
 const double   PMAX_100G       = 0.1;           //ADJUST
@@ -157,7 +154,7 @@ void qp_finish(FILE *fout, Ptr<RdmaQueuePair> q)
 }
 
 // ---------------------------------------------------------------------------
-// Routing (same as rdma-simple-dcqcn.cc)
+// Routing
 // ---------------------------------------------------------------------------
 void CalculateRoute(Ptr<Node> host)
 {
@@ -217,17 +214,16 @@ void SetRoutingEntries()
 }
 
 // ---------------------------------------------------------------------------
-// Periodic DCQCN state logger – samples all N senders each interval.
+// Periodic DCQCN state logger – samples all N nodes each interval.
 //
 // CSV columns:
-//   sender_id        – which sender (0 .. N_SENDERS-1)
+//   sender_id        – which sender (0 .. N_NODES)
+//   receiver_id      – which receiver (0 .. N_NODES)
 //   time_ns          – simulation time (ns)
 //   rate_bps         – current sending rate (bps)
 //   target_rate_bps  – DCQCN target rate (bps)
 //   alpha            – congestion estimate α ∈ [0,1]
 //   rp_stage         – rate-increase stage (0=fast-recovery, 1+=active/hyper)
-//   decrease_cnp     – 1 if CNP arrived since last rate-decrease check
-//   alpha_cnp        – 1 if CNP arrived in current alpha-update slot
 // ---------------------------------------------------------------------------
 void LogDcqcnState()
 {
@@ -272,7 +268,6 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
     if(cnp != 0 && cnp != 1){
         printf("cnp %u", cnp);
     }
-    //uint8_t ecnbits = ch.GetIpv4EcnBits();
     fprintf(packet_log,
             "%lu,%u,%u,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
             Simulator::Now().GetNanoSeconds(),
@@ -541,7 +536,7 @@ int main(int argc, char *argv[])
             );
             
             ApplicationContainer app = clientHelper.Install(n.Get(src));
-            app.Start(Seconds(0.0));
+            app.Start(Seconds(SIM_STARTS[src]));
             flow_count++;
         }
     }
@@ -551,12 +546,9 @@ int main(int argc, char *argv[])
 
     // -----------------------------------------------------------------------
     // 10. Pcap on key switch ports
-    //
-    // switch → receiver port  (data from all senders; ECN-marked packets)
-    // switch → sender0 port   (CNPs and ACKs flowing back to sender 0)
     // -----------------------------------------------------------------------
-    qbb.EnablePcap(PCAP_PREFIX, dNodes[0].Get(1),   false);  // switch → receiver
-    qbb.EnablePcap(PCAP_PREFIX, dNodes[9].Get(1), false);  // switch → sender 0
+    //qbb.EnablePcap(PCAP_PREFIX, dNodes[0].Get(1),   false);
+    //qbb.EnablePcap(PCAP_PREFIX, dNodes[9].Get(1), false);
 
     // -----------------------------------------------------------------------
     // 11. DCQCN congestion-state logger
@@ -570,10 +562,10 @@ int main(int argc, char *argv[])
     Simulator::Schedule(NanoSeconds(DCQCN_SAMPLE_NS), LogDcqcnState);
 #endif
 
-    cout << "\nTopology : " << N_NODES << " senders ── 100G/1µs ── switch ── 100G/1µs ── receiver\n";
+    cout << "\nTopology : " << N_NODES << " nodes ── 100G/1µs ── switch ALL TO ALL\n";
     cout << "CC mode  : DCQCN (cc_mode=" << CC_MODE << ")\n";
     cout << "Flows    : " << N_NODES << " × " << FLOW_SIZE_BYTES / 1e6
-         << " MB (all start at t=0, " << (double)N_NODES * 100 << " Gbps offered → 100 Gbps bottleneck)\n";
+         << " MB at MAX " << (double)N_NODES * 100 << " Gbps offered → 100 Gbps bottleneck)\n";
     cout << "ECN      : Kmin=" << KMIN_100G << " KB  Kmax=" << KMAX_100G << " KB\n";
     cout << "Stop at  : " << SIM_STOP_S << " s\n";
     cout << "CC log   : " << DCQCN_LOG_FILE << " (sampled every " << DCQCN_SAMPLE_NS << " ns)\n\n";
@@ -588,6 +580,6 @@ int main(int argc, char *argv[])
 
     cout << "\nDone. FCT results: " << FCT_FILE
          << "\n     CC log:       " << DCQCN_LOG_FILE
-         << "\n     Packet log:   mix/rdma_all_to_all.csv\n";
+         << "\n     Packet log:   mix/packet-alltoall.csv\n";
     return 0;
 }

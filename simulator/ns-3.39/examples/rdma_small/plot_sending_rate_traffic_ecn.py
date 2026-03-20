@@ -11,7 +11,7 @@ from scipy import ndimage
 # ==========================================================
 # CONFIG
 # ==========================================================
-CSV_PATH = "/home/jooertli/ns3-datacenter/simulator/ns-3.39/mix/rdma-elephant-mice.csv"
+CSV_PATH = "/home/jooertli/ns3-datacenter/simulator/ns-3.39/mix/rdma-all-to-all.csv"
 OUT_DIR = "/home/jooertli/ns3-datacenter/simulator/ns-3.39/mix/plots/"
 
 BIN_WIDTH = 10e-6   # 10 microseconds
@@ -88,7 +88,7 @@ plt.tight_layout()
 plt.savefig(OUT_DIR + "plot_sending_rates.png", dpi=200)
 
 # ==========================================================
-# PLOT 2: AGGREGATE SWITCH THROUGHPUT
+# PLOT 2: AGGREGATE OFFERED LOAD
 # ==========================================================
 fig, ax = plt.subplots(figsize=(14, 7))
 
@@ -106,10 +106,10 @@ ax.plot(time_axis, smooth, linewidth=2)
 
 ax.axhline(LINK_CAPACITY_GBPS, linestyle="--", linewidth=2, color="red")
 
-ax.set_title("Aggregate Switch Throughput")
+ax.set_title("Aggregate OFFERED LOAD")
 ax.set_xlabel("Time (s)")
 ax.set_ylabel("Gbps")
-ax.set_ylim(0, 110)
+#ax.set_ylim(0, 110)
 ax.grid(alpha=0.3)
 
 plt.tight_layout()
