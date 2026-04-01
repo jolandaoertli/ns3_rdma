@@ -195,6 +195,15 @@ void RdmaHw::SetNode(Ptr<Node> node) {
 	m_node = node;
 }
 void RdmaHw::Setup(QpCompleteCallback cb) {
+	// Load ML model for ML-CC mode
+	if (m_cc_mode == 11) {
+		//std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_try3_scripted.pt";
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_lstm_scripted.pt";
+		if (!m_ml.LoadModel(model_path)) {
+			std::cerr << "WARNING: Failed to load ML model from " << model_path << std::endl;
+			std::cerr << "ML-CC may not function correctly without the model." << std::endl;
+		}
+	}
 	for (uint32_t i = 0; i < m_nic.size(); i++) {
 		Ptr<QbbNetDevice> dev = m_nic[i].dev;
 		if (dev == NULL)
@@ -239,6 +248,9 @@ void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Addre
 	qp->SetVarWin(m_var_win);
 	qp->SetAppNotifyCallback(notifyAppFinish);
 	qp->stopTime = stopTime;
+	//add id
+	qp->id = qp_num;
+	qp_num++;
 
 	if (stopTime == Simulator::GetMaximumSimulationTime()-MicroSeconds(1)){
 		qp->incastFlow = 1;
@@ -277,6 +289,15 @@ void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Addre
 		qp->tmly.m_curRate = m_bps;
 	} else if (m_cc_mode == 10) {
 		qp->hpccPint.m_curRate = m_bps;
+	} else if (m_cc_mode == 11) {
+		// ML-CC initialization
+		qp->mlcc.m_curRate = m_bps;
+		qp->mlcc.m_lastUpdateSeq = 0;
+		qp->mlcc.m_prev_rtt_us = 0.0;
+		qp->mlcc.m_prev_ack_delta_ns = 0.0;
+		qp->mlcc.m_prev_tx_delta_ns = 0.0;
+		qp->mlcc.m_ecn_count = 0;
+		qp->mlcc.m_total_count = 0;
 	}
 
 	// Notify Nic
@@ -303,6 +324,10 @@ Ptr<RdmaRxQueuePair> RdmaHw::GetRxQp(uint32_t sip, uint32_t dip, uint16_t sport,
 		q->sport = sport;
 		q->dport = dport;
 		q->m_ecn_source.qIndex = pg;
+		q->id = Rxqp_num;
+		Rxqp_num++;
+		// Compute flow ID from 5-tuple (same as sender side)
+		q->flowId = RdmaQueuePair::ComputeFlowId(dip, sip, dport, sport, pg);
 		// store in map
 		m_rxQpMap[key] = q;
 		return q;
@@ -463,6 +488,12 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
 		qp->timing.currAckSeq = seq;
 		qp->timing.lastAckTime_ns = qp->timing.currAckTime_ns;
 		qp->timing.currAckTime_ns = Simulator::Now().GetNanoSeconds();
+		qp->timing.ack_delta = qp->timing.currAckTime_ns - qp->timing.lastAckTime_ns;
+		/*std::cout << "sim time: " << Simulator::Now().GetTimeStep() << std::endl;
+		std::cout << "ack time: " << ch.ack.ih.ts << std::endl;
+		std::cout << "diff: " << Simulator::Now().GetNanoSeconds() - qp->seq_time_map[seq] << std::endl;*/
+		qp->timing.curr_Rtt = Simulator::Now().GetNanoSeconds() - qp->seq_time_map[seq];
+		qp->seq_time_map.erase(seq);
 		if (qp->IsFinished()) {
 			QpComplete(qp);
 		}
@@ -493,6 +524,9 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch) {
 		HandleAckDctcp(qp, p, ch);
 	} else if (m_cc_mode == 10) {
 		HandleAckHpPint(qp, p, ch);
+	} else if (m_cc_mode == 11) {
+		// ML-CC (Machine Learning-based Congestion Control)
+		RunMlCongestionControl(qp, ch);
 	}
 	// ACK may advance the on-the-fly window, allowing more packets to send
 	dev->TriggerTransmit();
@@ -663,7 +697,9 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp) {
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap) {
 	qp->lastPktSize = pkt->GetSize();
 	//update timing
-	qp->timing.lastDataTxTime_ns = Simulator::Now().GetNanoSeconds();
+	uint64_t currTime = Simulator::Now().GetNanoSeconds();
+	qp->timing.tx_delta = currTime - qp->timing.lastDataTxTime_ns;
+	qp->timing.lastDataTxTime_ns = currTime;
 //	SeqTsHeader seqTs;
 //	pkt->PeekHeader(seqTs);
 	Ptr<Packet> pktCopy = pkt->Copy();
@@ -671,6 +707,7 @@ void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap)
 	ch.getInt = 1;
 	pktCopy->PeekHeader(ch);
 	uint32_t seq = qp->snd_nxt;
+	qp->seq_time_map.insert({seq, qp->timing.lastDataTxTime_ns});
 	qp->rates[qp->snd_nxt] = Simulator::Now().GetNanoSeconds();
 	// NEW: Log DATA_TX event (sender transmits data packet)
     m_packetEventTrace(qp, ch, std::string("DATA_TX"));
@@ -1338,6 +1375,136 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 				qp->hpccPint.m_lastUpdateSeq = next_seq; //+ rand() % 2 * m_mtu;
 		}
 	}
+}
+/*********************
+ * ML-CC
+ ********************/
+//MODEL 3
+/*void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // Only update once per RTT (when ACKs for new sequence numbers arrive)
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) {
+        return;  // No new data has been ACKed
+    }
+    
+    // Get current metric values from QP timing struct  
+    double curr_rtt_us = qp->timing.curr_Rtt / 1000.0;  // Convert ns to us
+    double ack_delta_ns = qp->timing.ack_delta;         // Already in ns
+    double tx_delta_ns = qp->timing.tx_delta;           // Already in ns
+    double current_rate_bps = qp->m_rate.GetBitRate();
+    
+    // Calculate ECN ratio (ECN marked packets / total packets)
+    double ecn_ratio = 0.0;
+    if (qp->mlcc.m_total_count > 0) {
+        ecn_ratio = static_cast<double>(qp->mlcc.m_ecn_count) / qp->mlcc.m_total_count;
+    }
+    
+    // Track ECN marks from this ACK's ECN bits
+    uint8_t ecnbits = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    if (ecnbits) {
+        qp->mlcc.m_ecn_count++;
+    }
+    qp->mlcc.m_total_count++;
+    
+    // Get previous values for gradient calculation
+    double prev_rtt_us = qp->mlcc.m_prev_rtt_us;
+    double prev_ack_delta_ns = qp->mlcc.m_prev_ack_delta_ns;
+    double prev_tx_delta_ns = qp->mlcc.m_prev_tx_delta_ns;
+    
+    // Run ML inference
+    double predicted_rate_bps = m_ml.Infer(
+        curr_rtt_us,
+        prev_rtt_us,
+        ecn_ratio,
+        ack_delta_ns,
+        prev_ack_delta_ns,
+        tx_delta_ns,
+        prev_tx_delta_ns,
+        current_rate_bps
+    );
+    
+    // Clamp rate between min and max
+    if (predicted_rate_bps < m_minRate.GetBitRate()) {
+        predicted_rate_bps = m_minRate.GetBitRate();
+    }
+    if (predicted_rate_bps > qp->m_max_rate.GetBitRate()) {
+        predicted_rate_bps = qp->m_max_rate.GetBitRate();
+    }
+    
+    DataRate new_rate(predicted_rate_bps);
+    
+    // Apply the new rate
+    ChangeRate(qp, new_rate);
+    qp->mlcc.m_curRate = new_rate;
+    
+    // Update state for next iteration
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+    qp->mlcc.m_prev_rtt_us = curr_rtt_us;
+    qp->mlcc.m_prev_ack_delta_ns = ack_delta_ns;
+    qp->mlcc.m_prev_tx_delta_ns = tx_delta_ns;
+    
+    // Reset ECN counters periodically (e.g., every 10 RTTs)
+    static uint32_t update_count = 0;
+    update_count++;
+    if (update_count % 10 == 0) {
+        qp->mlcc.m_ecn_count = 0;
+        qp->mlcc.m_total_count = 0;
+    }
+}*/
+
+//MODEL4
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Sequence check to ensure we only update once per RTT
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Extract current metrics
+    double curr_rtt_us = qp->timing.curr_Rtt / 1000.0;
+    double ack_delta_ns = (double)qp->timing.ack_delta;
+    double tx_delta_ns = (double)qp->timing.tx_delta;
+    double current_rate_bps = qp->m_rate.GetBitRate();
+    
+    // 3. Update ECN counters
+    uint8_t ecnbits = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    if (ecnbits) qp->mlcc.m_ecn_count++;
+    qp->mlcc.m_total_count++;
+    
+    double ecn_ratio = (qp->mlcc.m_total_count > 0) ? 
+        (double)qp->mlcc.m_ecn_count / qp->mlcc.m_total_count : 0.0;
+
+    // 4. Run Inference using THIS QP's state (window and s_t)
+    double predicted_rate_bps = m_ml.Infer(
+        qp->mlcc.m_window,      // Flow history
+        qp->mlcc.m_st,         // Flow smoothed RTT
+        curr_rtt_us,
+        qp->mlcc.m_prev_rtt_us,
+        ecn_ratio,
+        ack_delta_ns,
+        tx_delta_ns,
+        current_rate_bps
+    );
+
+    // 5. Apply Rate with Clamping
+   predicted_rate_bps = std::clamp(
+		predicted_rate_bps, 
+		static_cast<double>(m_minRate.GetBitRate()), 
+		static_cast<double>(qp->m_max_rate.GetBitRate())
+	);
+    
+    ChangeRate(qp, DataRate(predicted_rate_bps));
+
+    // 6. Update persistent flow state
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+    qp->mlcc.m_prev_rtt_us = curr_rtt_us;
+    qp->mlcc.m_curRate = DataRate(predicted_rate_bps);
+
+    // 7. Reset ECN ratio periodically to stay reactive
+    if (qp->mlcc.m_total_count > 100) {
+        qp->mlcc.m_ecn_count = 0;
+        qp->mlcc.m_total_count = 0;
+    }
 }
 
 }

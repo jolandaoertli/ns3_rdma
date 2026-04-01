@@ -2,6 +2,20 @@ set(mpi_sources)
 set(mpi_headers)
 set(mpi_libraries)
 
+# Use direct Torch library paths with proper linking
+set(torch_link_libs
+  /mnt/scratch/jooertli/libtorch/lib/libtorch.so
+  /mnt/scratch/jooertli/libtorch/lib/libtorch_cpu.so
+  /mnt/scratch/jooertli/libtorch/lib/libc10.so
+  /mnt/scratch/jooertli/libtorch/lib/libtorch_global_deps.so
+)
+
+# Add Torch include directories directly to compiler flags
+add_compile_options(
+  -I/mnt/scratch/jooertli/libtorch/include
+  -I/mnt/scratch/jooertli/libtorch/include/torch/csrc/api/include
+)
+
 if(${ENABLE_MPI})
   set(mpi_sources
       model/point-to-point-remote-channel.cc
@@ -36,6 +50,7 @@ build_lib(
     model/switch-mmu.cc
     model/switch-node.cc
     helper/qbb-helper.cc
+    model/ml_inference.cc
   HEADER_FILES
     ${mpi_headers}
     helper/point-to-point-helper.h
@@ -57,8 +72,20 @@ build_lib(
     model/trace-format.h
     helper/qbb-helper.h
     helper/sim-setting.h
+    model/ml_inference.h
   LIBRARIES_TO_LINK ${libnetwork}
                     ${mpi_libraries}
                     ${internet}
   TEST_SOURCES test/point-to-point-test.cc
+)
+
+# Apply linker options only to this target to ensure Torch libraries are fully linked
+target_link_options(${libpoint-to-point} PRIVATE -Wl,--no-as-needed)
+
+# Explicitly link Torch libraries to ensure symbols are resolved
+target_link_libraries(${libpoint-to-point} PRIVATE ${torch_link_libs})
+
+# Set runtime path for Torch library
+set_target_properties(${libpoint-to-point} PROPERTIES
+    BUILD_RPATH "/mnt/scratch/jooertli/libtorch/lib"
 )

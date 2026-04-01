@@ -9,6 +9,7 @@
 #include <ns3/custom-header.h>
 #include <ns3/int-header.h>
 #include <vector>
+#include <deque>
 //vamsi
 #include <map>
 
@@ -31,6 +32,8 @@ public:
 	uint32_t wp; // current window of packets
 	uint32_t lastPktSize;
 	Callback<void> m_notifyAppFinish;
+	//give it a unique tracking num
+	uint64_t id;
 
 // vamsi
 	std::map<uint32_t,double> rates;
@@ -38,7 +41,6 @@ public:
 	double prevCompletion;
 	bool powerEnabled;
 	Time stopTime;
-
 	/******************************
 	 * runtime states
 	 *****************************/
@@ -104,6 +106,17 @@ public:
 		DataRate m_curRate;
 		uint32_t m_incStage;
 	}hpccPint;
+	struct{
+		uint64_t m_lastUpdateSeq;	//seqno of when we did last rate update
+		DataRate m_curRate;
+		double m_prev_rtt_us;       // Previous RTT in microseconds (for gradient)
+		double m_prev_ack_delta_ns; // Previous ACK delta in nanoseconds (for gradient)
+		double m_prev_tx_delta_ns;  // Previous TX delta in nanoseconds (for gradient)
+		uint32_t m_ecn_count;       // Count of ECN-marked packets
+		uint32_t m_total_count;     // Total packets for ECN ratio
+		double m_st;               // Smoothed RTT (S_t)
+        std::deque<std::vector<float>> m_window; // History window for this flow
+	}mlcc;
 	//track acks
 	struct {
 		uint64_t currAckSeq;       // Sequence number of curr ACK received
@@ -111,7 +124,12 @@ public:
 		uint64_t currAckTime_ns;   // Timestamp of curr ACK received
 		uint64_t lastAckTime_ns;   // Timestamp of last ACK received
 		uint64_t lastDataTxTime_ns; // Timestamp of last data packet sent
+		uint64_t curr_Rtt;
+		uint64_t tx_delta;
+		uint64_t ack_delta;
 	} timing;
+	std::map<uint64_t, uint64_t> seq_time_map;
+	uint64_t flowId;  // Global flow identifier (same for both Tx and Rx sides)
 
 	/***********
 	 * methods
@@ -132,6 +150,11 @@ public:
 	uint64_t GetWin(); // window size calculated from m_rate
 	bool IsFinished();
 	uint64_t HpGetCurWin(); // window size calculated from hp.m_curRate, used by HPCC
+	
+	// Compute deterministic, globally consistent flow ID from 5-tuple
+	// Same computation result regardless of which node calls it
+	static uint64_t ComputeFlowId(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport, uint16_t pg);
+	
 	uint32_t incastFlow;
 };
 
@@ -155,6 +178,8 @@ public:
 	int32_t m_milestone_rx;
 	uint32_t m_lastNACK;
 	EventId QcnTimerEvent; // if destroy this rxQp, remember to cancel this timer
+	uint64_t id;
+	uint64_t flowId;  // Global flow identifier (same for both Tx and Rx sides)
 
 	static TypeId GetTypeId (void);
 	RdmaRxQueuePair();

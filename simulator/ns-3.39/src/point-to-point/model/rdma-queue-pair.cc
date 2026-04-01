@@ -20,6 +20,20 @@ TypeId RdmaQueuePair::GetTypeId (void)
 	return tid;
 }
 
+uint64_t RdmaQueuePair::ComputeFlowId(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport, uint16_t pg) {
+	struct __attribute__((packed)) FlowKey {
+		uint32_t sip, dip;
+		uint16_t sport, dport, pg;
+	};
+
+	FlowKey key{sip, dip, sport, dport, pg};
+
+	return ns3::Hash::Function::Murmur3().GetHash64(
+		reinterpret_cast<const char*>(&key),
+		sizeof(key)
+	);
+}
+
 RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport) {
 	startTime = Simulator::Now();
 	stopTime = Simulator::GetMaximumSimulationTime();
@@ -73,6 +87,22 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
 	timing.lastAckSeq = 0;
 	timing.lastAckTime_ns = 0;
 	timing.lastDataTxTime_ns = 0;
+	timing.curr_Rtt = 2000;
+	timing.ack_delta = 0;
+	timing.tx_delta = 0;
+
+	//init mlcc
+	mlcc.m_lastUpdateSeq = 0;
+	mlcc.m_prev_rtt_us = 0;
+	mlcc.m_prev_ack_delta_ns = 0;
+	mlcc.m_prev_tx_delta_ns = 0;
+	mlcc.m_ecn_count = 0;
+	mlcc.m_total_count = 0;
+	mlcc.m_curRate = 0;
+	//set id to 0, rdma hw will initialize
+	id = 0;
+	// Compute flow ID from 5-tuple (same on both TX and RX sides)
+	flowId = ComputeFlowId(_sip.Get(), _dip.Get(), _sport, _dport, pg);
 }
 
 void RdmaQueuePair::SetSize(uint64_t size) {
@@ -193,6 +223,8 @@ RdmaRxQueuePair::RdmaRxQueuePair() {
 	m_milestone_rx = 0;
 	m_lastNACK = 0;
 	m_ecn_marked_since_last_ack = false;
+	id = 0;
+	flowId = 0;  // Will be set when sip, dip, sport, dport are known
 }
 
 uint32_t RdmaRxQueuePair::GetHash(void) {
