@@ -52,6 +52,7 @@ using namespace ns3;
 using namespace std;
 
 NS_LOG_COMPONENT_DEFINE("RDMA_ELEPHANT_MICE");
+#define STAGGERED
 
 // ---------------------------------------------------------------------------
 // Simulation parameters – tweak here
@@ -59,13 +60,13 @@ NS_LOG_COMPONENT_DEFINE("RDMA_ELEPHANT_MICE");
 const uint32_t CC_MODE              = 11;          // 1 = DCQCN
 const uint32_t N_ELEPHANT_FLOWS     = 4;          // number of large long-lived flows
 const uint32_t N_MICE_FLOWS         = 5;          // number of small flows per wave
-const uint32_t N_MICE_WAVES         = 10;          // number of mice waves
+const uint32_t N_MICE_WAVES         = 4;          // number of mice waves
 const uint32_t PACKET_PAYLOAD       = 4096;       // bytes per RDMA packet 
 const double   PAUSE_TIME           = 5;          // PFC pause quantum (µs)
-const double   SIM_STOP_S           = 0.2;        // simulation duration (s)
-const uint64_t ELEPHANT_SIZE_BYTES  = 250000000;  
+const double   SIM_STOP_S           = 0.1;        // simulation duration (s)
+const uint64_t ELEPHANT_SIZE_BYTES  = 100000000;  
 const uint64_t MICE_SIZE_BYTES      = 5000000;    // 5 MB per mouse (short-lived)
-const double   MICE_ARRIVAL_INTERVAL = 0.005;      // mice arrival interval (s)
+const double   MICE_ARRIVAL_INTERVAL = 0.004;      // mice arrival interval (s)
 
 // DCQCN knobs
 const double   ALPHA_RESUME    = 55;
@@ -316,7 +317,7 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
     uint64_t tx_delta = qp->timing.tx_delta;
     uint64_t rtt = qp->timing.curr_Rtt;
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             curr_time,
             sender_id,
             receiver_id,
@@ -328,7 +329,8 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
             rtt,
             qp->m_rate.GetBitRate(),
             qp->lastPktSize,  // packet size
-            qp->mlx.m_alpha
+            qp->mlx.m_alpha,
+            qp->m_size
     );
     fflush(packet_log);
 }
@@ -342,7 +344,7 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
     uint8_t ecnbits = ch.GetIpv4EcnBits();
     
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             Simulator::Now().GetNanoSeconds(),
             sender_id,
             receiver_id,
@@ -354,7 +356,8 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
             0,
             0,
             0,
-            0.0);
+            0.0,
+            0);
     fflush(packet_log);
 }
 void monitor_buffer(NodeContainer *n) {
@@ -394,11 +397,18 @@ void monitor_buffer(NodeContainer *n) {
 void ScheduleMiceWave(uint32_t wave_num)
 {
     if (wave_num >= N_MICE_WAVES) return;
+    double stag = 0.0;
 
     for (uint32_t i = 0; i < N_MICE_FLOWS; i++) {
         uint32_t src = N_ELEPHANT_FLOWS + i;
         uint16_t sport = 10000 + N_ELEPHANT_FLOWS + i + wave_num;
         uint16_t dport = 10000 + wave_num;
+        #ifdef STAGGERED
+        if ((wave_num %2) && (i  > 0)){
+            stag += 0.002;
+        }
+        #endif
+
         
         RdmaClientHelper clientHelper(
             3,
@@ -413,7 +423,7 @@ void ScheduleMiceWave(uint32_t wave_num)
         );
         
         ApplicationContainer app = clientHelper.Install(n.Get(src));
-        app.Start(Simulator::Now());
+        app.Start(Seconds(Simulator::Now().GetSeconds() + stag));
     }
 
     // Schedule next mice wave
@@ -441,7 +451,9 @@ int main(int argc, char *argv[])
     } else {
         cc_mode_name = "mode_" + std::to_string(CC_MODE);
     }
-
+    #ifdef STAGGERED
+    cc_mode_name += "/staggered";
+    #endif
     // build directory path
     BASE_DIR = "data_out/" + scenario_name + "/" + cc_mode_name;
 
@@ -575,7 +587,7 @@ int main(int argc, char *argv[])
     packet_log = fopen(PACKET_LOG_FILE.c_str(), "w");
     NS_ASSERT_MSG(packet_log, "Could not open data_out/rdma-elephant-mice.csv");
     fprintf(packet_log,
-            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha\n");
+            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha,flow_size\n");
     fflush(packet_log);
 
     auto installRdma = [&](Ptr<Node> node) {

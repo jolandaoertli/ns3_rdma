@@ -12,6 +12,7 @@
 #include <deque>
 //vamsi
 #include <map>
+#include <ns3/ml_inference.h>
 
 namespace ns3 {
 
@@ -116,6 +117,37 @@ public:
 		uint32_t m_total_count;     // Total packets for ECN ratio
 		double m_st;               // Smoothed RTT (S_t)
         std::deque<std::vector<float>> m_window; // History window for this flow
+		#ifdef MODEL5
+		std::deque<RawPacketMetrics> m_raw_window;
+		#endif
+		#ifdef MODEL6
+		std::deque<RawPacketMetrics> m_raw_window;
+		uint64_t m_total_bytes_sent_raw;
+		#endif
+		#ifdef MODEL9
+		std::deque<RawPacketMetrics> m_raw_window;
+		uint64_t m_total_bytes_sent_raw;
+		#endif
+		#ifdef MODEL12
+		std::deque<RawPacketMetrics> m_raw_window;
+		uint64_t m_total_bytes_sent_raw;
+		#endif
+		#ifdef MODEL14
+		std::deque<RawPacketMetrics> m_raw_window;
+		uint64_t m_total_bytes_sent_raw;
+		#endif
+		#ifdef MODEL22
+		std::deque<RawPacketMetrics> m_raw_window;
+		#endif
+		#ifdef MODEL23
+		std::deque<RawPacketMetrics> m_raw_window;
+		#endif
+		#ifdef MODEL24
+		std::deque<RawPacketMetrics> m_raw_window;
+		#endif
+		#ifdef MODEL25
+		std::deque<RawPacketMetrics> m_raw_window;
+		#endif
 	}mlcc;
 	//track acks
 	struct {

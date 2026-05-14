@@ -197,8 +197,39 @@ void RdmaHw::SetNode(Ptr<Node> node) {
 void RdmaHw::Setup(QpCompleteCallback cb) {
 	// Load ML model for ML-CC mode
 	if (m_cc_mode == 11) {
-		//std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_try3_scripted.pt";
-		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_lstm_scripted.pt";
+		#ifdef MODEL3
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_try3_scripted.pt";
+		#endif
+		#ifdef MODEL4
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_lstm_scripted3.pt";
+		#endif
+		#ifdef MODEL5
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_scripted_try5.pt";
+		#endif
+		#ifdef MODEL6
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_scripted_try8.pt";
+		#endif
+		#ifdef MODEL9
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_scripted_try11.pt";
+		#endif
+		#ifdef MODEL12
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_scripted_try13.pt";
+		#endif
+		#ifdef MODEL14
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_try53.pt";
+		#endif
+		#ifdef MODEL22
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try59.pt";
+		#endif
+		#ifdef MODEL23
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try61.pt";
+		#endif
+		#ifdef MODEL24
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try62.pt";
+		#endif
+		#ifdef MODEL25
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try78.pt";
+		#endif
 		if (!m_ml.LoadModel(model_path)) {
 			std::cerr << "WARNING: Failed to load ML model from " << model_path << std::endl;
 			std::cerr << "ML-CC may not function correctly without the model." << std::endl;
@@ -1379,8 +1410,8 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 /*********************
  * ML-CC
  ********************/
-//MODEL 3
-/*void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+#ifdef MODEL3
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
 {
     // Only update once per RTT (when ACKs for new sequence numbers arrive)
     uint32_t ack_seq = ch.ack.seq;
@@ -1451,9 +1482,10 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
         qp->mlcc.m_ecn_count = 0;
         qp->mlcc.m_total_count = 0;
     }
-}*/
+}
+#endif
 
-//MODEL4
+#ifdef MODEL4
 void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
 {
     // 1. Sequence check to ensure we only update once per RTT
@@ -1506,5 +1538,410 @@ void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& c
         qp->mlcc.m_total_count = 0;
     }
 }
+#endif
 
+#ifdef MODEL5
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Sequence check to ensure we only update once per RTT
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Extract current metrics
+    double curr_time_ns = Simulator::Now().GetNanoSeconds();
+    double curr_rtt_us = qp->timing.curr_Rtt / 1000.0;
+    double current_rate_bps = qp->m_rate.GetBitRate();
+    
+    // Extract ECN as 1.0 or 0.0
+    uint8_t ecnbits = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    double curr_ecn = (ecnbits > 0) ? 1.0 : 0.0;
+
+    // 3. Run Inference using THIS QP's state
+    double predicted_rate_bps = m_ml.Infer(
+        qp->mlcc.m_raw_window, 
+        curr_time_ns,
+        curr_rtt_us,
+        curr_ecn,
+        current_rate_bps
+    );
+
+    // 4. Apply Rate with Clamping
+    predicted_rate_bps = std::clamp(
+        predicted_rate_bps, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+    
+    ChangeRate(qp, DataRate(predicted_rate_bps));
+
+    // 5. Update persistent flow state
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+    qp->mlcc.m_curRate = DataRate(predicted_rate_bps);
+    
+    // Note: Manual ECN count resets are no longer needed because the 
+    // sliding window inherently drops old ECN marks!
+}
+#endif
+#ifdef MODEL6
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Sequence check (Update once per RTT to avoid oscillations)
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Extract current metrics
+    double curr_time_ns = Simulator::Now().GetNanoSeconds();
+    double curr_rtt_ns  = qp->timing.curr_Rtt; // Use Nanoseconds for precision
+    double current_rate_bps = qp->m_rate.GetBitRate();
+    
+    // Extract ECN (1.0 if marked, 0.0 otherwise)
+    uint8_t ecnbits = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    double curr_ecn = (ecnbits > 0) ? 1.0 : 0.0;
+
+    // 3. Update the Sliding Window
+    // We need to store pkt_size to calculate seniority correctly in the inference engine
+    RawPacketMetrics metrics;
+    metrics.time_ns = curr_time_ns;
+    metrics.rtt_ns  = curr_rtt_ns;
+    metrics.ecn     = curr_ecn;
+    metrics.rate_bps = current_rate_bps;
+    metrics.pkt_size = m_mtu;
+	//std::cout << m_mtu << std::endl;
+
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 10) { // Keep size matched to 'window' in Python
+        qp->mlcc.m_raw_window.pop_front();
+    }
+
+    // 4. Update Flow-Level Counters
+    // Track total RAW bytes (payload + headers) for seniority math
+    qp->mlcc.m_total_bytes_sent_raw += metrics.pkt_size;
+
+    // 5. Run Inference
+    // Passing the total flow size (payload) and current raw bytes sent
+    double predicted_rate_bps = m_ml.Infer(
+        qp->mlcc.m_raw_window, 
+        qp->m_size,                // The total payload size of the flow
+        qp->mlcc.m_total_bytes_sent_raw, // Total bytes (including headers) sent so far
+		current_rate_bps
+    );
+
+    // 6. Apply Rate with Clamping
+    predicted_rate_bps = std::clamp(
+        predicted_rate_bps, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+    
+    ChangeRate(qp, DataRate(predicted_rate_bps));
+
+    // 7. Update persistent flow state
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+    qp->mlcc.m_curRate = DataRate(predicted_rate_bps);
+}
+#endif
+#ifdef MODEL9
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    double curr_time_ns = Simulator::Now().GetNanoSeconds();
+    double curr_rtt_ns  = qp->timing.curr_Rtt; 
+    double current_rate_bps = qp->m_rate.GetBitRate();
+    
+    uint8_t ecnbits = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    double curr_ecn = (ecnbits > 0) ? 1.0 : 0.0;
+
+    // Build the metric struct
+    RawPacketMetrics metrics;
+    metrics.time_ns = curr_time_ns;
+    metrics.rtt_ns  = curr_rtt_ns;
+    metrics.ecn     = curr_ecn;
+    metrics.rate_bps = current_rate_bps;
+    metrics.pkt_size = m_mtu;
+
+    // Update state
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 10) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_total_bytes_sent_raw += metrics.pkt_size;
+
+    // Perform Inference
+    double pred_rate_bps = m_ml.Infer(
+        qp->mlcc.m_raw_window, 
+        qp->m_size,                      // Total flow size
+        qp->mlcc.m_total_bytes_sent_raw, // Progress
+        current_rate_bps                 // Current baseline
+    );
+
+    // Apply & Clamp
+    pred_rate_bps = std::clamp(
+        pred_rate_bps, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+	//double alpha = 0.5; 
+    //double new_rate_bps = ((1.0 - alpha) * current_rate_bps) + (alpha * pred_rate_bps);
+    
+    ChangeRate(qp, DataRate(pred_rate_bps));
+
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+}
+#endif
+#ifdef MODEL12
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    double curr_time_ns = Simulator::Now().GetNanoSeconds();
+    double curr_rtt_ns  = qp->timing.curr_Rtt; 
+    double current_rate_bps = qp->m_rate.GetBitRate();
+    
+    uint8_t ecnbits = (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+    double curr_ecn = (ecnbits > 0) ? 1.0 : 0.0;
+
+    // Build the metric struct
+    RawPacketMetrics metrics;
+    metrics.time_ns = curr_time_ns;
+    metrics.rtt_ns  = curr_rtt_ns;
+    metrics.ecn     = curr_ecn;
+    metrics.rate_bps = current_rate_bps;
+    metrics.pkt_size = m_mtu;
+
+    // Update state
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 10) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_total_bytes_sent_raw += metrics.pkt_size;
+
+    // Perform Inference
+    double pred_rate_bps = m_ml.Infer(
+        qp->mlcc.m_raw_window, 
+        qp->m_size,                      // Total flow size
+        qp->mlcc.m_total_bytes_sent_raw, // Progress
+        current_rate_bps                 // Current baseline
+    );
+
+    // Apply & Clamp
+    pred_rate_bps = std::clamp(
+        pred_rate_bps, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+	//double alpha = 0.5; 
+    //double new_rate_bps = ((1.0 - alpha) * current_rate_bps) + (alpha * pred_rate_bps);
+    
+    ChangeRate(qp, DataRate(pred_rate_bps));
+
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+}
+#endif
+#ifdef MODEL14
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Prevent processing the same ACK twice
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Gather raw metrics
+    RawPacketMetrics metrics;
+    metrics.time_ns = Simulator::Now().GetNanoSeconds();
+    metrics.rtt_ns  = qp->timing.curr_Rtt; 
+    metrics.rate_bps = qp->m_rate.GetBitRate();
+    metrics.ecn = ((ch.ack.flags >> qbbHeader::FLAG_CNP) & 1) ? 1.0 : 0.0;
+    metrics.pkt_size = m_mtu;
+
+    // 3. Update Flow State
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 10) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_total_bytes_sent_raw += metrics.pkt_size;
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+
+    // 4. Run Inference
+    // m_ml is an instance of MlInference
+    double new_rate = m_ml.Infer(
+        qp->mlcc.m_raw_window,
+        qp->m_size,                      // Total bytes in this message
+        qp->mlcc.m_total_bytes_sent_raw, // Bytes sent so far
+        metrics.rate_bps
+    );
+
+    // 5. Hardware Constraints (Clamp)
+    new_rate = std::clamp(
+        new_rate, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+
+    // 6. Execute Rate Change
+    ChangeRate(qp, DataRate(new_rate));
+}
+
+#endif
+#ifdef MODEL22
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Prevent processing the same ACK twice
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Gather raw metrics
+    RawPacketMetrics metrics;
+    metrics.time_ns = Simulator::Now().GetNanoSeconds();
+    metrics.rtt_ns  = qp->timing.curr_Rtt; 
+    metrics.rate_bps = qp->m_rate.GetBitRate();
+    metrics.ecn = ((ch.ack.flags >> qbbHeader::FLAG_CNP) & 1) ? 1.0 : 0.0;
+
+    // 3. Update Flow State
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 10) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+
+    // 4. Run Inference
+    // m_ml is an instance of MlInference
+    double new_rate = m_ml.Infer(
+        qp->mlcc.m_raw_window,
+        metrics.rate_bps
+    );
+
+    // 5. Hardware Constraints (Clamp)
+    new_rate = std::clamp(
+        new_rate, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+
+    // 6. Execute Rate Change
+    ChangeRate(qp, DataRate(new_rate));
+}
+
+#endif
+#ifdef MODEL23
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Prevent processing the same ACK twice
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Gather raw metrics
+    RawPacketMetrics metrics;
+    metrics.time_ns = Simulator::Now().GetNanoSeconds();
+    metrics.rtt_ns  = qp->timing.curr_Rtt; 
+    metrics.rate_bps = qp->m_rate.GetBitRate();
+    metrics.ecn = ((ch.ack.flags >> qbbHeader::FLAG_CNP) & 1) ? 1.0 : 0.0;
+
+    // 3. Update Flow State
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 10) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+
+    // 4. Run Inference
+    // m_ml is an instance of MlInference
+    double new_rate = m_ml.Infer(
+        qp->mlcc.m_raw_window,
+        metrics.rate_bps
+    );
+
+    // 5. Hardware Constraints (Clamp)
+    new_rate = std::clamp(
+        new_rate, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+
+    // 6. Execute Rate Change
+    ChangeRate(qp, DataRate(new_rate));
+}
+
+#endif
+#ifdef MODEL24
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Prevent processing the same ACK twice
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Gather raw metrics
+    RawPacketMetrics metrics;
+    metrics.time_ns = Simulator::Now().GetNanoSeconds();
+    metrics.rtt_ns  = qp->timing.curr_Rtt; 
+    metrics.rate_bps = qp->m_rate.GetBitRate();
+    metrics.ecn = ((ch.ack.flags >> qbbHeader::FLAG_CNP) & 1) ? 1.0 : 0.0;
+
+    // 3. Update Flow State
+    qp->mlcc.m_raw_window.push_back(metrics);
+    if (qp->mlcc.m_raw_window.size() > 8) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+
+    // 4. Run Inference
+    // m_ml is an instance of MlInference
+    double new_rate = m_ml.Infer(
+        qp->mlcc.m_raw_window,
+        metrics.rate_bps
+    );
+
+    // 5. Hardware Constraints (Clamp)
+    new_rate = std::clamp(
+        new_rate, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+
+    // 6. Execute Rate Change
+    ChangeRate(qp, DataRate(new_rate));
+}
+
+#endif
+#ifdef MODEL25
+void RdmaHw::RunMlCongestionControl(Ptr<RdmaQueuePair> qp, const CustomHeader& ch)
+{
+    // 1. Prevent processing the same ACK twice
+    uint32_t ack_seq = ch.ack.seq;
+    if (ack_seq <= qp->mlcc.m_lastUpdateSeq) return;
+
+    // 2. Gather raw metrics
+    RawPacketMetrics metrics;
+    metrics.time_ns = Simulator::Now().GetNanoSeconds();
+    metrics.rtt_ns  = qp->timing.curr_Rtt; 
+    metrics.rate_bps = qp->m_rate.GetBitRate();
+    metrics.ecn = ((ch.ack.flags >> qbbHeader::FLAG_CNP) & 1) ? 1.0 : 0.0;
+
+    // 3. Update Flow State
+    qp->mlcc.m_raw_window.push_back(metrics);
+    
+    // Window strictly tied to 8 as generated in data_prep_v2.py
+    if (qp->mlcc.m_raw_window.size() > 8) {
+        qp->mlcc.m_raw_window.pop_front();
+    }
+    qp->mlcc.m_lastUpdateSeq = ack_seq;
+
+    // 4. Run Inference
+    double new_rate = m_ml.Infer(
+        qp->mlcc.m_raw_window,
+        metrics.rate_bps
+    );
+
+    // 5. Hardware Constraints (Clamp)
+    new_rate = std::clamp(
+        new_rate, 
+        static_cast<double>(m_minRate.GetBitRate()), 
+        static_cast<double>(qp->m_max_rate.GetBitRate())
+    );
+
+    // 6. Execute Rate Change
+    ChangeRate(qp, DataRate(new_rate));
+}
+#endif
 }

@@ -18,19 +18,7 @@ BIN_WIDTH = 10e-6   # 10 microseconds
 K_MIN_KB = 50 
 K_MAX_KB = 250
 PKT_SIZE = 4096
-FLOW_SIZES = {
-    0: 250000000,
-    1: 250000000,
-    2: 250000000,
-    3: 250000000,
-    4: 5000000,
-    5: 5000000,
-    6: 5000000,
-    7: 5000000,
-    8: 5000000,
-    9: 5000000,
-    10: 5000000
-}
+
 
 def plot_fct_comparison(df, OUT_DIR):
     # Calculate FCT per flow
@@ -331,9 +319,15 @@ def packet_loss_stats(df, OUT_DIR):
 
     # --- Combine ---
     stats = pd.concat([tx, rx], axis=1).fillna(0).astype(int)
-    stats["expected"]      = stats.index.get_level_values("sender_id").map(
-        lambda q: expected_pkts(FLOW_SIZES.get(q, 0))
+    flow_sizes = (
+        df.groupby(["sender_id", "receiver_id", "flow_num"])["flow_size"]
+        .first()
     )
+    stats = stats.join(flow_sizes)
+    
+    stats["expected"] = stats["flow_size"].apply(expected_pkts)
+
+
     stats["lost"]         = stats["tx_count"] - stats["rx_count"]
     stats["retransmitted"] = (stats["tx_count"] - stats["expected"]).clip(lower=0)
     stats["loss_rate_%"]  = (stats["lost"] / stats["tx_count"] * 100).round(2)
@@ -416,6 +410,7 @@ def main():
     parser.add_argument("--queue_log", required=True)
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--ml", action="store_true")
+    parser.add_argument("--dyn", action="store_true")
     args = parser.parse_args()
     df = pd.read_csv(args.packet_log)
     q_df = pd.read_csv(args.queue_log)
@@ -423,8 +418,12 @@ def main():
         OUT_DIR = OUT_DIR + args.scenario + "_ML/"
     else:
         OUT_DIR = OUT_DIR + args.scenario + "/"
+    if(args.dyn):
+        OUT_DIR = OUT_DIR + "DYN/"
     
     SCENARIO = args.scenario
+    if("/" in SCENARIO):
+        SCENARIO = SCENARIO = SCENARIO.replace("/", "")
     
     os.makedirs(OUT_DIR, exist_ok=True)
     # convert time to ms
@@ -433,12 +432,12 @@ def main():
 
     plot_fct_comparison(df, OUT_DIR)
     plot_contextual_queue(q_df, OUT_DIR)
-    #plot_flow_sending_rate(df, OUT_DIR)
+    plot_flow_sending_rate(df, OUT_DIR)
     plot_ipg_vs_ecn(df, OUT_DIR)
     plot_rtt(df, OUT_DIR)
     plot_switch_traffic(df, OUT_DIR)
     plot_fairness(df, OUT_DIR)
-    #packet_loss_stats(df, OUT_DIR)
+    packet_loss_stats(df, OUT_DIR)
     plot_flow_sending_rate_exact(df, OUT_DIR)
 
 

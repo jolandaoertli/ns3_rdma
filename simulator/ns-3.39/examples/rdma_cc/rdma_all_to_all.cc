@@ -56,7 +56,7 @@ NS_LOG_COMPONENT_DEFINE("RDMA_ALL_TO_ALL");
 // ---------------------------------------------------------------------------
 // Simulation parameters – tweak here
 // ---------------------------------------------------------------------------
-const uint32_t CC_MODE         = 1;          // 1 = DCQCN
+const uint32_t CC_MODE         = 11;          // 1 = DCQCN
 const uint32_t N_NODES       = 10;          // fan-in
 const uint32_t PACKET_PAYLOAD  = 4096;        //ADJUST: bytes per RDMA packet 
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
@@ -82,32 +82,13 @@ const uint32_t SWITCH_BUF_MB   = 20;          // large buffer
 // -----------------------------------------------------------------------
 // Output directory setup
 // -----------------------------------------------------------------------
+std::string BASE_DIR;
+std::string FCT_FILE;
+std::string PCAP_PREFIX;
+std::string DCQCN_LOG_FILE;
+std::string QUEUE_LOG_FILE;
+std::string PACKET_LOG_FILE;
 std::string scenario_name = "ALL_TO_ALL";
-const std::string BASE_DIR = "/mnt/scratch/jooertli/ns3-datacenter/simulator/ns-3.39/";
-
-// map cc_mode → string
-std::string cc_mode_name;
-if (CC_MODE == 1) {
-    cc_mode_name = "dcqcn";
-} else if (CC_MODE == 11) {
-    cc_mode_name = "ml";
-} else {
-    cc_mode_name = "mode_" + std::to_string(CC_MODE);
-}
-
-// build directory path
-BASE_DIR = "data_out/" + scenario_name + "/" + cc_mode_name;
-
-// create directories (equivalent to mkdir -p)
-std::string cmd = "mkdir -p " + BASE_DIR;
-system(cmd.c_str());
-
-// define file paths
-const std::string FCT_FILE        = BASE_DIR + "/fct-rdmaalltoall.txt";
-const std::string PCAP_PREFIX     = BASE_DIR + "/rdma-alltoall";
-const std::string DCQCN_LOG_FILE  = BASE_DIR + "/dcqcn-alltoall.csv";
-const std::string QUEUE_LOG_FILE  = BASE_DIR + "/queue-alltoall.csv";
-const std::string PACKET_LOG_FILE = BASE_DIR + "/rdma-all-to-all.csv";
 const uint64_t    DCQCN_SAMPLE_NS = 5000;     // sample every 5 µs
 const uint64_t    QUEUE_SAMPLE_NS = 500;
 
@@ -119,8 +100,8 @@ const uint64_t    QUEUE_SAMPLE_NS = 500;
 // Phase 3 (0.12s – 0.30s): All-to-all balanced traffic resumes
 // =========================================================================
 const double PHASE1_START  = 0.00;  // Flooding phase starts
-const double PHASE1_END    = 0.02;  // Flooding phase ends
-const double PHASE3_START  = 0.08;  // Balanced all-to-all starts (moved up)
+const double PHASE1_END    = 0.02;  // Flooding phase ends (20ms of flooding)
+const double PHASE3_START  = 0.08;  // Balanced all-to-all starts (80ms total - gives 60ms for cleanup)
 
 // ---------------------------------------------------------------------------
 // Global state
@@ -233,13 +214,13 @@ void qp_finish(FILE *fout, Ptr<RdmaQueuePair> q)
 void StartFlowBetween(
     uint32_t src, uint32_t dst,
     const std::vector<Ipv4Address>& serverAddr,
-    uint64_t maxBdp, uint64_t maxRtt, uint64_t flow_size)
+    uint64_t maxBdp, uint64_t maxRtt, uint64_t flow_size, uint16_t wave)
 {
     NS_ASSERT_MSG(src != dst, "Cannot create flow from node to itself");
     NS_ASSERT_MSG(src < N_NODES && dst < N_NODES, "Invalid node indices");
 
-    uint16_t sport = 10000 + dst;
-    uint16_t dport = 10000;
+    uint16_t sport = 10000 + dst + wave;
+    uint16_t dport = 10000 + wave;
     
     RdmaClientHelper clientHelper(
         3,
@@ -264,6 +245,7 @@ void StartFlowBetween(
 
 /**
  * StopFlowBetween: Stop a flow between src and dst
+ * Also explicitly cleans up the RX QP on the receiver's side
  *
  * @param src   source node index
  * @param dst   destination node index
@@ -276,13 +258,24 @@ void StopFlowBetween(uint32_t src, uint32_t dst)
         ApplicationContainer &app = activeFlows[key];
         app.Stop(Simulator::Now());
         activeFlows.erase(key);
-        printf("[%.6f] Flow stopped: %u → %u\n",
+        
+        // Explicitly clean up RX QP on receiver side
+        Ptr<RdmaDriver> rdmaDst = n.Get(dst)->GetObject<RdmaDriver>();
+        if (rdmaDst != nullptr) {
+            uint32_t srcIp = serverAddress[src].Get();
+            uint16_t sport = 10000 + dst;
+            rdmaDst->m_rdma->DeleteRxQp(srcIp, 3, sport);  // priority group 3
+        }
+        
+        printf("[%.6f] Flow stopped: %u → %u (RX QP cleaned up)\n",
                Simulator::Now().GetSeconds(), src, dst);
     }
 }
 
 /**
  * StopAllFlowsFromNode: Stop all outgoing flows from a given node
+ * Also explicitly cleans up RX QPs on all receiver sides
+ * This is a callback that executes at the scheduled absolute time
  *
  * @param src   source node index
  */
@@ -292,15 +285,25 @@ void StopAllFlowsFromNode(uint32_t src)
     
     for (auto &kv : activeFlows) {
         if (kv.first.first == src) {
-            kv.second.Stop(Simulator::Now());
+            kv.second.Stop(Seconds(Simulator::Now().GetSeconds()));  // Stop immediately (at current simulation time)
             toRemove.push_back(kv.first);
         }
     }
     
     for (auto &key : toRemove) {
+        uint32_t dst = key.second;
         activeFlows.erase(key);
-        printf("[%.6f] Stopped flow %u → %u\n",
-               Simulator::Now().GetSeconds(), key.first, key.second);
+        
+        // Explicitly clean up RX QP on receiver side
+        Ptr<RdmaDriver> rdmaDst = n.Get(dst)->GetObject<RdmaDriver>();
+        if (rdmaDst != nullptr) {
+            uint32_t srcIp = serverAddress[src].Get();
+            uint16_t sport = 10000 + dst;
+            rdmaDst->m_rdma->DeleteRxQp(srcIp, 3, sport);  // priority group 3
+        }
+        
+        printf("[%.6f] Stopped flow %u → %u (RX QP cleaned up)\n",
+               Simulator::Now().GetSeconds(), src, dst);
     }
 }
 
@@ -316,7 +319,7 @@ void StartPhase1(const std::vector<Ipv4Address>& serverAddr, uint64_t maxBdp, ui
     for(uint32_t src = 2; src < N_NODES; src++){
         activeNodes.insert(src);  // Track senders so we can stop them later
         for (uint32_t dst = 0; dst < 2; dst++) {
-            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_START);
+            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_START, 1);
         }
     }    
     printf("[%.6f] Phase 1 started: %lu flows active, %lu senders tracked\n",
@@ -344,22 +347,51 @@ void GraduallyStopSenders(void)
     double stepSize = transitionDuration / (double)(activeNodes.size() + 1);
     double currentTime = PHASE1_END;
     uint32_t index = 0;
+    double stopTime = currentTime;
     
     printf("[%.6f] Scheduling gradual node removal over %.3f seconds (%.3f ms per node)\n",
            Simulator::Now().GetSeconds(), transitionDuration, stepSize * 1000);
     
     // Schedule each sender to stop at progressively later times
     for (uint32_t src : activeNodes) {
-        currentTime += stepSize;
-        printf("[%.6f] Node %u will stop at %.6f (index %u)\n",
-               Simulator::Now().GetSeconds(), src, currentTime, index);
-        Simulator::Schedule(
-            Seconds(currentTime - Simulator::Now().GetSeconds()),
-            &StopAllFlowsFromNode,
-            src
-        );
+        stopTime += stepSize;
+        double relTime = stopTime - Simulator::Now().GetSeconds();
+        printf("[%.6f] Node %u will stop at %.6f (in %.6f seconds, index %u)\n",
+               Simulator::Now().GetSeconds(), src, stopTime, relTime, index);
+        
+        // Use Simulator::Schedule to call the stop at the right absolute time
+        Simulator::Schedule(Seconds(relTime), &StopAllFlowsFromNode, src);
         index++;
     }
+}
+
+/**
+ * CleanupAllRxQueuePairs: Explicitly delete all RX QPs on all receiver nodes
+ * This ensures a clean slate before starting new flows
+ */
+void CleanupAllRxQueuePairs()
+{
+    printf("[%.6f] Cleaning up all RX queue pairs from previous phases\n",
+           Simulator::Now().GetSeconds());
+    
+    for (uint32_t dst = 0; dst < N_NODES; dst++) {
+        Ptr<RdmaDriver> rdmaDst = n.Get(dst)->GetObject<RdmaDriver>();
+        if (rdmaDst == nullptr) continue;
+        
+        // Delete RX QPs for all possible (src, port) combinations
+        for (uint32_t src = 0; src < N_NODES; src++) {
+            if (src == dst) continue;
+            
+            Ipv4Address srcAddr = serverAddress[src];
+            uint32_t srcIp = srcAddr.Get();
+            
+            // Try to delete RX QPs for all port numbers this source might use
+            for (uint16_t sport = 10000; sport < 10000 + N_NODES; sport++) {
+                rdmaDst->m_rdma->DeleteRxQp(srcIp, 3, sport);  // priority group 3
+            }
+        }
+    }
+    printf("[%.6f] RX queue pair cleanup complete\n", Simulator::Now().GetSeconds());
 }
 
 /**
@@ -381,6 +413,9 @@ void StartPhase3(const std::vector<Ipv4Address>& serverAddr, uint64_t maxBdp, ui
         activeFlows.erase(key);
     }
     
+    // Explicitly clean up all RX QPs before starting new flows
+    CleanupAllRxQueuePairs();
+    
     activeNodes.clear();
     for (uint32_t i = 0; i < N_NODES; i++) {
         activeNodes.insert(i);
@@ -391,7 +426,7 @@ void StartPhase3(const std::vector<Ipv4Address>& serverAddr, uint64_t maxBdp, ui
     for (uint32_t src = 0; src < N_NODES; src++) {
         for (uint32_t dst = 0; dst < N_NODES; dst++) {
             if (src == dst) continue;  // No self-flows
-            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_END);
+            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_END, 2);
             flowCount++;
         }
     }
@@ -535,11 +570,11 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
     uint64_t tx_delta = qp->timing.tx_delta;
     uint64_t rtt = qp->timing.curr_Rtt;
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             curr_time,
             sender_id,
             receiver_id,
-            qp->id,
+            qp->flowId,
             event_type.c_str(),
             cnp,
             ack_delta,
@@ -547,7 +582,8 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
             rtt,
             qp->m_rate.GetBitRate(),
             qp->lastPktSize,  // packet size
-            qp->mlx.m_alpha
+            qp->mlx.m_alpha,
+            qp->m_size
     );
     fflush(packet_log);
 }
@@ -560,11 +596,11 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
     uint8_t ecnbits = ch.GetIpv4EcnBits();
     
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             Simulator::Now().GetNanoSeconds(),
             sender_id,
             receiver_id,
-            qp->id,
+            qp->flowId,
             event_type.c_str(),
             ecnbits,
             0,
@@ -572,7 +608,8 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
             0,
             0,
             0,  // packet size
-            0.0);
+            0.0,
+            0);
     fflush(packet_log);
 }
 void monitor_buffer(NodeContainer *n) {
@@ -611,6 +648,32 @@ void monitor_buffer(NodeContainer *n) {
 // ---------------------------------------------------------------------------
 int main(int argc, char *argv[])
 {
+    // -----------------------------------------------------------------------
+    // Output directory setup
+    // -----------------------------------------------------------------------
+    // map cc_mode → string
+    std::string cc_mode_name;
+    if (CC_MODE == 1) {
+        cc_mode_name = "dcqcn";
+    } else if (CC_MODE == 11) {
+        cc_mode_name = "ml";
+    } else {
+        cc_mode_name = "mode_" + std::to_string(CC_MODE);
+    }
+
+    // build directory path
+    BASE_DIR = "data_out/" + scenario_name + "/" + cc_mode_name;
+
+    // create directories
+    std::string cmd = "mkdir -p " + BASE_DIR;
+    system(cmd.c_str());
+
+    // define file paths
+    FCT_FILE        = BASE_DIR + "/fct-rdmaalltoall.txt";
+    PCAP_PREFIX     = BASE_DIR + "/rdma-alltoall";
+    DCQCN_LOG_FILE  = BASE_DIR + "/dcqcn-alltoall.csv";
+    QUEUE_LOG_FILE  = BASE_DIR + "/queue-alltoall.csv";
+    PACKET_LOG_FILE = BASE_DIR + "/rdma-all-to-all.csv";
     // -----------------------------------------------------------------------
     // 1. CC-mode global config
     // -----------------------------------------------------------------------
@@ -719,7 +782,7 @@ int main(int argc, char *argv[])
     packet_log = fopen(PACKET_LOG_FILE.c_str(), "w");
     NS_ASSERT_MSG(packet_log, "Could not open data_out/rdma-all-to-all.csv");
     fprintf(packet_log,
-            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha\n");
+            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha,flow_size\n");
     fflush(packet_log);
 
     auto installRdma = [&](Ptr<Node> node) {

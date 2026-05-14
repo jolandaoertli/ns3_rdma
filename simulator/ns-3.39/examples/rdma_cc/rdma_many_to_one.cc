@@ -56,6 +56,8 @@ using namespace std;
 
 NS_LOG_COMPONENT_DEFINE("RDMA_MANY_TO_ONE");
 
+//#define STAGGERED
+
 // ---------------------------------------------------------------------------
 // Simulation parameters – tweak here
 // ---------------------------------------------------------------------------
@@ -63,8 +65,12 @@ const uint32_t CC_MODE         = 11;          // 1 = DCQCN, 11 = ML
 const uint32_t N_SENDERS       = 9;          // fan-in; total offered load = N × 100 Gbps
 const uint32_t PACKET_PAYLOAD  = 4096;        //ADJUST: bytes per RDMA packet 
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
-const double   SIM_STOP_S      = 0.1;
+const double   SIM_STOP_S      = 0.15;
+#ifdef STAGGERED
+const double   SIM_STARTS[N_SENDERS]    = {0.0, 0.002, 0.002, 0.004, 0.004, 0.006, 0.008, 0.01, 0.012};
+#else
 const double   SIM_STARTS[N_SENDERS]    = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+#endif
 const uint64_t FLOW_SIZE_BYTES = 100000000;    // 100 MB per sender
 
 // DCQCN knobs
@@ -285,7 +291,7 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
     uint64_t tx_delta = qp->timing.tx_delta;
     uint64_t rtt = qp->timing.curr_Rtt;
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             curr_time,
             sender_id,
             receiver_id,
@@ -297,7 +303,9 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
             rtt,
             qp->m_rate.GetBitRate(),
             qp->lastPktSize,  // packet size
-            qp->mlx.m_alpha
+            qp->mlx.m_alpha,
+            //qp->GetBytesLeft()
+            qp->m_size
     );
     fflush(packet_log);
 }
@@ -310,7 +318,7 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
     uint8_t ecnbits = ch.GetIpv4EcnBits();
     
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f, %lu\n",
             Simulator::Now().GetNanoSeconds(),
             sender_id,
             receiver_id,
@@ -322,7 +330,8 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
             0,
             0,
             0,  // packet size
-            0.0);
+            0.0,
+            0);
     fflush(packet_log);
 }
 void monitor_buffer(NodeContainer *n) {
@@ -374,7 +383,9 @@ int main(int argc, char *argv[])
     } else {
         cc_mode_name = "mode_" + std::to_string(CC_MODE);
     }
-
+    #ifdef STAGGERED
+    cc_mode_name += "/staggered";
+    #endif
     // build directory path
     BASE_DIR = "data_out/" + scenario_name + "/" + cc_mode_name;
 
@@ -513,7 +524,7 @@ int main(int argc, char *argv[])
     packet_log = fopen(PACKET_LOG_FILE.c_str(), "w");
     NS_ASSERT_MSG(packet_log, "Could not open data_out/dcqcn-incast-packets.csv");
     fprintf(packet_log,
-            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha\n");
+            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha,flow_size\n");
     fflush(packet_log);
 
     auto installRdma = [&](Ptr<Node> node) {
@@ -606,8 +617,8 @@ int main(int argc, char *argv[])
             3,                        // priority group
             serverAddress[i],         // source IP
             serverAddress[N_SENDERS], // destination IP (receiver)
-            10000 + i,                    // source port  (same on all senders – each
-            10000 + i,                    // dest port     has its own RdmaHw instance)
+            10000 + i,                    // source port  
+            10000 + i,                    // dest port  
             FLOW_SIZE_BYTES,
             maxBdp,
             maxRtt,

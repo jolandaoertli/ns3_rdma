@@ -46,7 +46,7 @@ NS_LOG_COMPONENT_DEFINE("RDMA_SIMPLE");
 // ---------------------------------------------------------------------------
 // Simulation parameters – tweak here or extend with CommandLine as needed
 // ---------------------------------------------------------------------------
-const uint32_t CC_MODE         = 11;          // 1 = DCQCN
+const uint32_t CC_MODE         = 1;          // 1 = DCQCN
 const uint32_t PACKET_PAYLOAD  = 4096;        // bytes per RDMA packet
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
 const double   SIM_STOP_S      = 0.05;        // simulation stop time (s)
@@ -258,7 +258,7 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
     uint64_t tx_delta = qp->timing.tx_delta;
     uint64_t rtt = qp->timing.curr_Rtt;
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             curr_time,
             sender_id,
             receiver_id,
@@ -270,7 +270,8 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
             rtt,
             qp->m_rate.GetBitRate(),
             qp->lastPktSize,  // packet size
-            qp->mlx.m_alpha
+            qp->mlx.m_alpha,
+            qp->m_size
     );
     fflush(packet_log);
 }
@@ -283,7 +284,7 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
     uint8_t ecnbits = ch.GetIpv4EcnBits();
     
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             Simulator::Now().GetNanoSeconds(),
             sender_id,
             receiver_id,
@@ -295,7 +296,8 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
             0,
             0,
             0,  // packet size
-            0.0);
+            0.0,
+            0);
     fflush(packet_log);
 }
 void monitor_buffer(NodeContainer *n) {
@@ -486,7 +488,7 @@ int main(int argc, char *argv[])
     packet_log = fopen(PACKET_LOG_FILE.c_str(), "w");
     NS_ASSERT_MSG(packet_log, "Could not open data_out/rdma-packets.csv");
     fprintf(packet_log,
-            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha\n");
+            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha,flow_size\n");
     fflush(packet_log);
 
     auto installRdma = [&](Ptr<Node> node) {

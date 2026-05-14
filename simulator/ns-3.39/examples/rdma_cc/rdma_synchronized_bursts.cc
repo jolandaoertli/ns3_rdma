@@ -61,6 +61,7 @@
 
 using namespace ns3;
 using namespace std;
+//#define STAGGERED
 
 NS_LOG_COMPONENT_DEFINE("RDMA_SYNCHRONIZED_BURSTS");
 
@@ -69,13 +70,13 @@ NS_LOG_COMPONENT_DEFINE("RDMA_SYNCHRONIZED_BURSTS");
 // ---------------------------------------------------------------------------
 const uint32_t CC_MODE              = 11;          // 1 = DCQCN
 const uint32_t N_SENDERS            = 9;         // number of synchronized senders
-const uint32_t N_BURSTS             = 10;          // number of periodic pulses
+const uint32_t N_BURSTS             = 9;          // number of periodic pulses
 const uint32_t PACKET_PAYLOAD       = 4096;       // bytes per RDMA packet 
 const double   PAUSE_TIME           = 5;          // PFC pause quantum (µs)
 const double   BURST_DURATION_MS    = 10;         // burst duration (ms)
 const double   IDLE_DURATION_MS     = 20;         // idle period between bursts (ms)
-const uint64_t FLOW_SIZE_PER_BURST  = 100000000;   // 100 MB per sender per burst
-const double   SIM_STOP_S           = 0.2;        // total simulation duration (s)
+const uint64_t FLOW_SIZE_PER_BURST  = 10000000;   // 10 MB per sender per burst
+const double   SIM_STOP_S           = 0.3;        // total simulation duration (s)
 
 // DCQCN knobs
 const double   ALPHA_RESUME    = 55;
@@ -299,7 +300,7 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
     uint64_t tx_delta = qp->timing.tx_delta;
     uint64_t rtt = qp->timing.curr_Rtt;
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             curr_time,
             sender_id,
             receiver_id,
@@ -311,7 +312,8 @@ void LogPacketEvent(Ptr<RdmaQueuePair> qp, CustomHeader &ch, const std::string& 
             rtt,
             qp->m_rate.GetBitRate(),
             qp->lastPktSize,  // packet size
-            qp->mlx.m_alpha
+            qp->mlx.m_alpha,
+            qp->m_size
     );
     fflush(packet_log);
 }
@@ -325,7 +327,7 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
     uint8_t ecnbits = ch.GetIpv4EcnBits();
     
     fprintf(packet_log,
-            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f\n",
+            "%lu,%u,%u,%lu,%s,%u,%lu,%lu,%lu,%lu,%u,%.6f,%lu\n",
             Simulator::Now().GetNanoSeconds(),
             sender_id,
             receiver_id,
@@ -337,7 +339,8 @@ void LogPacketEventRec(Ptr<RdmaRxQueuePair> qp, CustomHeader &ch, const std::str
             0,
             0,
             0,
-            0.0);
+            0.0,
+            0);
     fflush(packet_log);
 }
 void monitor_buffer(NodeContainer *n) {
@@ -377,14 +380,25 @@ void monitor_buffer(NodeContainer *n) {
 void ScheduleBurst(uint32_t burst_num)
 {
     if (burst_num >= N_BURSTS) return;
+    double stag = 0.0;
+    uint32_t send = N_SENDERS;
+    #ifdef STAGGERED
+    if(((burst_num % 3) == 0) && burst_num > 0){
+        send -= (burst_num - 2);
+    }
+    #endif
 
     printf("Starting burst %u at %.3f ms\n", burst_num, Simulator::Now().GetSeconds() * 1000);
 
     // Launch all N senders in this burst
-    for (uint32_t src = 0; src < N_SENDERS; src++) {
+    for (uint32_t src = 0; src < send; src++) {
         uint16_t sport = 10000 + src + burst_num;
         uint16_t dport = 10000 + burst_num;
-        
+        #ifdef STAGGERED
+        if ((burst_num %2) && (src  > 0)){
+            stag += 0.001;
+        }
+        #endif
         RdmaClientHelper clientHelper(
             3,
             serverAddress[src],
@@ -398,7 +412,7 @@ void ScheduleBurst(uint32_t burst_num)
         );
         
         ApplicationContainer app = clientHelper.Install(n.Get(src));
-        app.Start(Simulator::Now());
+        app.Start(Seconds(Simulator::Now().GetSeconds() + stag));
     }
 
     // Schedule next burst (after burst duration + idle duration)
@@ -427,7 +441,9 @@ int main(int argc, char *argv[])
     } else {
         cc_mode_name = "mode_" + std::to_string(CC_MODE);
     }
-
+    #ifdef STAGGERED
+    cc_mode_name += "/staggered";
+    #endif
     // build directory path
     BASE_DIR = "data_out/" + scenario_name + "/" + cc_mode_name;
 
@@ -560,7 +576,7 @@ int main(int argc, char *argv[])
     packet_log = fopen(PACKET_LOG_FILE.c_str(), "w");
     NS_ASSERT_MSG(packet_log, "Could not open data_out/rdma-bursts.csv");
     fprintf(packet_log,
-            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha\n");
+            "time_ns,sender_id,receiver_id,flow_num,event,ecn,ack_delta,tx_delta,curr_rtt,rate_bps,pkt_size,alpha,flow_size\n");
     fflush(packet_log);
 
     auto installRdma = [&](Ptr<Node> node) {
