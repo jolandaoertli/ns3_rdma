@@ -56,17 +56,17 @@ NS_LOG_COMPONENT_DEFINE("RDMA_STAGGERED");
 // ---------------------------------------------------------------------------
 // Simulation parameters – tweak here
 // ---------------------------------------------------------------------------
-const uint32_t CC_MODE         = 11;          // 1 = DCQCN
+const uint32_t CC_MODE         = 1;          // 1 = DCQCN
 const uint32_t N_NODES       = 10;          // fan-in
 const uint32_t PACKET_PAYLOAD  = 4096;        //ADJUST: bytes per RDMA packet 
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
-const double   SIM_STOP_S      = 0.6;        // 500 ms for dynamic scenario
-const uint64_t FLOW_SIZE_START = 100000000;    // 50 MB per sender
+const double   SIM_STOP_S      = 0.3;        // 500 ms for dynamic scenario
+const uint64_t FLOW_SIZE_START = 300000000;    // 50 MB per sender
 const uint64_t FLOW_SIZE_END = 10000000;
-const double   SIM_STARTS[N_NODES]    = {0.0, 0.0, 0.001, 0.001, 0.001, 0.002, 0.002, 0.002, 0.002, 0.003};
-const double   BURST_DURATION_MS    = 12;         // burst duration (ms)
+const double   SIM_STARTS[N_NODES]    = {0.0, 0.0, 0.003, 0.003, 0.003, 0.0045, 0.0045, 0.0045, 0.0045, 0.0015};
+const double   BURST_DURATION_MS    = 10;         // burst duration (ms)
 const double   IDLE_DURATION_MS     = 5;         // idle period between bursts (ms)
-const uint32_t N_BURSTS             = 5;          // number of periodic pulses
+const uint32_t N_BURSTS             = 3;          // number of periodic pulses // 5
 
 // DCQCN knobs
 const double   ALPHA_RESUME    = 55;
@@ -103,8 +103,8 @@ const uint64_t    QUEUE_SAMPLE_NS = 500;
 // Phase 3 (0.12s – 0.30s): All-to-all balanced traffic resumes
 // =========================================================================
 const double PHASE1_START  = 0.00;  // Flooding phase starts
-const double PHASE1_END    = 0.08;  // Flooding phase ends
-const double PHASE3_START  = 0.11;  // Balanced all-to-all starts (moved up)
+const double PHASE1_END    = 0.065;  // Flooding phase ends
+const double PHASE3_START  = 0.09;  // Balanced all-to-all starts (moved up)
 
 // ---------------------------------------------------------------------------
 // Global state
@@ -122,6 +122,9 @@ std::map<std::pair<uint32_t, uint32_t>, ApplicationContainer> activeFlows;
 
 // Phase control: which nodes are currently "active" (sending)
 std::set<uint32_t> activeNodes;
+
+// NEW: Stores the source port used for each active flow – needed for correct QP lookup
+std::map<std::pair<uint32_t, uint32_t>, uint16_t> activeSports;
 
 /*// Packet loss tracking
 struct PacketLossStats {
@@ -238,9 +241,11 @@ void StartFlowBetween(
     );
     
     ApplicationContainer app = clientHelper.Install(n.Get(src));
-    app.Start(Seconds(start_time));
+    Time relDelay = Seconds(start_time) - Simulator::Now();
+    app.Start(relDelay < Time(0) ? Time(0) : relDelay);
     auto key = std::make_pair(src, dst);
     activeFlows[key] = app;
+    activeSports[key] = sport;
     // Log the flow start
     printf("[%.6f] Flow starts at %.6f: %u → %u (port %u → %u)\n",
            Simulator::Now().GetSeconds(), start_time, src, dst, sport, dport);
@@ -252,7 +257,7 @@ void StartFlowBetween(
  * @param src   source node index
  * @param dst   destination node index
  */
-void StopFlowBetween(uint32_t src, uint32_t dst)
+/*void StopFlowBetween(uint32_t src, uint32_t dst)
 {
     auto key = std::make_pair(src, dst);
     
@@ -263,6 +268,39 @@ void StopFlowBetween(uint32_t src, uint32_t dst)
         printf("[%.6f] Flow stopped: %u → %u\n",
                Simulator::Now().GetSeconds(), src, dst);
     }
+}*/
+void StopFlowBetween(uint32_t src, uint32_t dst)
+{
+    auto key = std::make_pair(src, dst);
+
+    if (activeFlows.find(key) != activeFlows.end()) {
+        activeFlows[key].Stop(Simulator::Now());
+        activeFlows.erase(key);
+
+        // Resolve the correct sport from the registry
+        uint16_t sport = 10000 + dst;  // fallback (should never be needed)
+        if (activeSports.find(key) != activeSports.end()) {
+            sport = activeSports[key];
+            activeSports.erase(key);
+        }
+
+        // Cancel TX QP on sender side so RdmaHw stops transmitting immediately
+        Ptr<RdmaDriver> rdmaSrc = n.Get(src)->GetObject<RdmaDriver>();
+        if (rdmaSrc != nullptr) {
+            Ptr<RdmaQueuePair> qp = rdmaSrc->m_rdma->GetQp(
+                serverAddress[dst].Get(), sport, 3);
+            if (qp != nullptr) qp->m_size = 0;
+        }
+
+        // Clean up RX QP on receiver side
+        Ptr<RdmaDriver> rdmaDst = n.Get(dst)->GetObject<RdmaDriver>();
+        if (rdmaDst != nullptr) {
+            rdmaDst->m_rdma->DeleteRxQp(serverAddress[src].Get(), 3, sport);
+        }
+
+        printf("[%.6f] Flow stopped: %u → %u (TX+RX QP cleaned, sport=%u)\n",
+               Simulator::Now().GetSeconds(), src, dst, sport);
+    }
 }
 
 /**
@@ -270,7 +308,7 @@ void StopFlowBetween(uint32_t src, uint32_t dst)
  *
  * @param src   source node index
  */
-void StopAllFlowsFromNode(uint32_t src, double stopTime)
+/*void StopAllFlowsFromNode(uint32_t src, double stopTime)
 {
     std::vector<std::pair<uint32_t, uint32_t>> toRemove;
     
@@ -285,6 +323,45 @@ void StopAllFlowsFromNode(uint32_t src, double stopTime)
         activeFlows.erase(key);
         printf("[%.6f] Stopped flow %u → %u\n",
                Simulator::Now().GetSeconds(), key.first, key.second);
+    }
+}*/
+void StopAllFlowsFromNode(uint32_t src)
+{
+    std::vector<std::pair<uint32_t, uint32_t>> toRemove;
+
+    for (auto &kv : activeFlows)
+        if (kv.first.first == src) {
+            kv.second.Stop(Simulator::Now());
+            toRemove.push_back(kv.first);
+        }
+
+    for (auto &key : toRemove) {
+        uint32_t dst = key.second;
+        activeFlows.erase(key);
+
+        // Resolve correct sport
+        uint16_t sport = 10000 + dst;  // fallback
+        if (activeSports.find(key) != activeSports.end()) {
+            sport = activeSports[key];
+            activeSports.erase(key);
+        }
+
+        // Cancel TX QP on sender side so RdmaHw stops transmitting immediately
+        Ptr<RdmaDriver> rdmaSrc = n.Get(src)->GetObject<RdmaDriver>();
+        if (rdmaSrc != nullptr) {
+            Ptr<RdmaQueuePair> qp = rdmaSrc->m_rdma->GetQp(
+                serverAddress[dst].Get(), sport, 3);
+            if (qp != nullptr) qp->m_size = 0;
+        }
+
+        // Clean up RX QP on receiver side
+        Ptr<RdmaDriver> rdmaDst = n.Get(dst)->GetObject<RdmaDriver>();
+        if (rdmaDst != nullptr) {
+            rdmaDst->m_rdma->DeleteRxQp(serverAddress[src].Get(), 3, sport);
+        }
+
+        printf("[%.6f] Stopped flow %u → %u (TX+RX QP cancelled, sport=%u)\n",
+               Simulator::Now().GetSeconds(), src, dst, sport);
     }
 }
 
@@ -319,26 +396,49 @@ void StopSenders(void)
 { 
     // Schedule each sender to stop at progressively later times
     for (uint32_t src : activeNodes) {
-        printf("[%.6f] Node %u will stop\n",
+        if(((src %2) == 0) && (src != 2)){
+            printf("[%.6f] Node %u will stop\n",
                Simulator::Now().GetSeconds(), src);
-        StopAllFlowsFromNode(src, double(Simulator::Now().GetSeconds()));
+            StopAllFlowsFromNode(src);
+        }else if(src == 3){
+            printf("[%.6f] Node %u will stop\n",
+               Simulator::Now().GetSeconds(), src);
+            StopAllFlowsFromNode(src);
+        }
     }
+
 }
 
 void ScheduleBurst(uint32_t burst_num, const std::vector<Ipv4Address>& serverAddr, uint64_t maxBdp, uint64_t maxRtt)
 {
     if (burst_num >= N_BURSTS) return;
-
-    // Clean up any remaining flows from previous phases
     std::vector<std::pair<uint32_t, uint32_t>> toRemove;
+
     for (auto &kv : activeFlows) {
         kv.second.Stop(Simulator::Now());
         toRemove.push_back(kv.first);
     }
     for (auto &key : toRemove) {
+        uint32_t src = key.first, dst = key.second;
         activeFlows.erase(key);
+
+        uint16_t sport = 10000 + dst;  // fallback
+        if (activeSports.count(key)) {
+            sport = activeSports[key];
+            activeSports.erase(key);
+        }
+        // Cancel TX QP
+        Ptr<RdmaDriver> rdmaSrc = n.Get(src)->GetObject<RdmaDriver>();
+        if (rdmaSrc) {
+            auto qp = rdmaSrc->m_rdma->GetQp(serverAddress[dst].Get(), sport, 3);
+            if (qp) qp->m_size = 0;
+        }
+        // Clean up RX QP
+        Ptr<RdmaDriver> rdmaDst = n.Get(dst)->GetObject<RdmaDriver>();
+        if (rdmaDst)
+            rdmaDst->m_rdma->DeleteRxQp(serverAddress[src].Get(), 3, sport);
     }
-    
+        
     activeNodes.clear();
     for (uint32_t i = 0; i < N_NODES; i++) {
         activeNodes.insert(i);
@@ -349,10 +449,10 @@ void ScheduleBurst(uint32_t burst_num, const std::vector<Ipv4Address>& serverAdd
     for (uint32_t src = 0; src < 6; src++) {
 
         for (uint32_t dst = 6; dst < 8; dst++) {
-            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_END, Simulator::Now().GetSeconds(), (burst_num + 1));
+            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_END, 0.0, (burst_num + 1));
         }
         for (uint32_t dst = 8; dst < N_NODES; dst++) {
-            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_END, (Simulator::Now().GetSeconds() + 0.002), (burst_num + 1));
+            StartFlowBetween(src, dst, serverAddr, maxBdp, maxRtt, FLOW_SIZE_END, 0.002, (burst_num + 1));
         }
         
     }

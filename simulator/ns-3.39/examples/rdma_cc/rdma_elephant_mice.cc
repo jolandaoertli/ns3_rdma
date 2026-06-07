@@ -57,7 +57,7 @@ NS_LOG_COMPONENT_DEFINE("RDMA_ELEPHANT_MICE");
 // ---------------------------------------------------------------------------
 // Simulation parameters – tweak here
 // ---------------------------------------------------------------------------
-const uint32_t CC_MODE              = 11;          // 1 = DCQCN
+const uint32_t CC_MODE              = 1;          // 1 = DCQCN
 const uint32_t N_ELEPHANT_FLOWS     = 4;          // number of large long-lived flows
 const uint32_t N_MICE_FLOWS         = 5;          // number of small flows per wave
 const uint32_t N_MICE_WAVES         = 4;          // number of mice waves
@@ -404,8 +404,15 @@ void ScheduleMiceWave(uint32_t wave_num)
         uint16_t sport = 10000 + N_ELEPHANT_FLOWS + i + wave_num;
         uint16_t dport = 10000 + wave_num;
         #ifdef STAGGERED
+        //train:
+        //if ((wave_num %2) && (i  > 0)){
+        //    stag += 0.002;
+        //}
         if ((wave_num %2) && (i  > 0)){
-            stag += 0.002;
+            stag += 0.001;
+            if (i%2){
+               stag += 0.002; 
+            }
         }
         #endif
 

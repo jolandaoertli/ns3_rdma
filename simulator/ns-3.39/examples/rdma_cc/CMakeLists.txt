@@ -78,4 +78,34 @@ build_example(
     ${libinternet}
     ${libapplications}
 )
+build_example(
+  NAME rdma_disappear
+  SOURCE_FILES
+    rdma_disappear.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
+build_example(
+  NAME rdma_ml
+  SOURCE_FILES
+    rdma_ml.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
+build_example(
+  NAME rdma_ml2
+  SOURCE_FILES
+    rdma_ml2.cc
+  LIBRARIES_TO_LINK
+    ${libpoint-to-point}
+    ${libtraffic-control}
+    ${libinternet}
+    ${libapplications}
+)
 set_source_files_properties(cdf.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

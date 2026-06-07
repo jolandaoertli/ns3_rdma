@@ -228,7 +228,7 @@ void RdmaHw::Setup(QpCompleteCallback cb) {
 		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try62.pt";
 		#endif
 		#ifdef MODEL25
-		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try78.pt";
+		std::string model_path = "/mnt/scratch/jooertli/ml_training/cc_model_qkeras_try8124.pt";
 		#endif
 		if (!m_ml.LoadModel(model_path)) {
 			std::cerr << "WARNING: Failed to load ML model from " << model_path << std::endl;

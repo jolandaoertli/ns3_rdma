@@ -62,15 +62,15 @@ NS_LOG_COMPONENT_DEFINE("RDMA_MANY_TO_MANY");
 // Simulation parameters – tweak here
 // ---------------------------------------------------------------------------
 const uint32_t CC_MODE         = 11;          // 1 = DCQCN, 11 = ML
-const uint32_t N_SENDERS       = 3;          // fan-in; total offered load = N × 100 Gbps
-const uint32_t N_RECEIVERS       = 2;          // fan-in; total offered load = N × 100 Gbps
+const uint32_t N_SENDERS       = 6;          // fan-in; total offered load = N × 100 Gbps
+const uint32_t N_RECEIVERS       = 4;          // fan-in; total offered load = N × 100 Gbps
 const uint32_t PACKET_PAYLOAD  = 4096;        //ADJUST: bytes per RDMA packet 
 const double   PAUSE_TIME      = 5;           // PFC pause quantum (µs)
 const double   SIM_STOP_S      = 0.1;
 #ifdef STAGGERED
-const double   SIM_STARTS[N_SENDERS]    = {0.0, 0.001, 0.001};
+const double   SIM_STARTS[N_SENDERS]    = {0.0, 0.0, 0.002, 0.002, 0.004, 0.004};
 #else
-const double   SIM_STARTS[N_SENDERS]    = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+const double   SIM_STARTS[N_SENDERS]    = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 #endif
 const uint64_t FLOW_SIZE_BYTES = 50000000;    // 50 MB per sender
 
